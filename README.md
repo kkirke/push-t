@@ -33,3 +33,15 @@ Run from the repo root with the `pusht` conda env active. Outputs (plots, videos
 | `python -m pusht.toy_diffusion` | DDPM on two 2D clusters vs. MSE regression | ~20 s |
 
 `pusht/common.py` loads the data, makes the train/validation split by episode, and evaluates a policy in the simulator: mean max reward over seeds 100000–100049, the same metric as the Diffusion Policy paper.
+
+## Observation-history MLP experiment
+
+`python -m pusht.history_mlp --repeat-control` compares 1-, 2-, and 4-step
+observation histories, plus a repeated-current-observation control. It uses
+three training seeds and a shared set of 50 environment starts. See
+[`experiments/observation_history.md`](experiments/observation_history.md)
+and the accompanying notebook for settings and results.
+
+Run `python -m pytest tests/test_history_mlp.py -q` to check window boundaries
+and online history resets. This experiment extends the MLP; it does not add
+a diffusion policy.

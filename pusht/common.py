@@ -50,6 +50,9 @@ def make_env(render=False):
 def run_episode(policy, seed, render=False):
     """Run one episode. `policy(x)` takes an (18,) feature vector and returns an (2,) action.
     Returns the max reward, whether it succeeded, the agent's path, and the frames (if render)."""
+    # Stateful policies must not carry observation history across episodes.
+    if callable(getattr(policy, "reset", None)):
+        policy.reset()
     env = make_env(render)
     obs, _ = env.reset(seed=seed)
     max_reward, success, frames = 0.0, False, []
