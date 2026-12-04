@@ -13,10 +13,16 @@ dependencies = [
     "imageio[ffmpeg]",
     "wandb",
     "tqdm",
+    "pandas>=3.1.1",
 ]
 
 [dependency-groups]
-dev = ["pytest", "ipykernel"]
+dev = [
+    "pytest",
+    "ipykernel",
+    "nbconvert>=7.17.2",
+    "nbformat>=5.11.1",
+]
 
 [build-system]
 requires = ["hatchling"]

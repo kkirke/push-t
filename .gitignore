@@ -6,3 +6,4 @@ outputs/
 checkpoints/
 wandb/
 .ipynb_checkpoints/
+logs/

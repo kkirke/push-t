@@ -26,10 +26,29 @@ def sample_data(n: int, seed: int | None = None) -> torch.Tensor:
     return torch.tensor(x, dtype=torch.float32)
 
 
-def plot_snapshots(snapshots: dict[int, torch.Tensor], path: Path = OUT / "sampling.png") -> None:
-    """snapshots: {timestep: (n, 2) samples at that step}, shown left to right
-    in descending t (noise -> data)."""
-    items = sorted(snapshots.items(), reverse=True)
+def plot_loss(losses: list[float], path: Path = OUT / "loss.png", window: int = 100) -> None:
+    """Training loss per step (faint) plus a moving average (solid), log scale."""
+    losses = np.asarray(losses)
+    smooth = np.convolve(losses, np.ones(window) / window, mode="valid")
+    fig, ax = plt.subplots(figsize=(6, 3.5))
+    ax.plot(losses, alpha=0.25, lw=0.8, label="per step")
+    ax.plot(np.arange(window - 1, len(losses)), smooth, lw=2, label=f"{window}-step average")
+    ax.set(yscale="log", xlabel="training step", ylabel="MSE loss (noise prediction)",
+           title="Diffusion model training loss")
+    ax.legend()
+    fig.tight_layout()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=120)
+    print(f"saved {path}")
+
+
+def plot_snapshots(
+    snapshots: dict[int, torch.Tensor], path: Path = OUT / "sampling.png", descending: bool = True
+) -> None:
+    """snapshots: {timestep: (n, 2) samples at that step}. By default panels go
+    left to right in descending t (noise -> data, for sampling); pass
+    descending=False for ascending t (data -> noise, for the forward process)."""
+    items = sorted(snapshots.items(), reverse=descending)
     fig, axes = plt.subplots(1, len(items), figsize=(3 * len(items), 3), squeeze=False)
     for ax, (t, x) in zip(axes[0], items):
         x = x.detach().cpu().numpy()
@@ -76,6 +95,7 @@ if __name__ == "__main__":
 
     model = NoiseModel()
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+    losses = []
 
     for step in range(5000):
         x0 = sample_data(256)                     
@@ -83,6 +103,7 @@ if __name__ == "__main__":
         x_t, eps = add_noise(x0, t)
         pred = model(x_t, t)
         loss = torch.nn.functional.mse_loss(pred, eps)
+        losses.append(loss.item())
 
         optimizer.zero_grad() 
         loss.backward()       
@@ -91,21 +112,23 @@ if __name__ == "__main__":
         if step % 500 == 0:
             print(step, loss.item())
 
-with torch.no_grad():
-    x = torch.randn(2000, 2)
-    snapshots = {99: x}
-    for step in reversed(range(T)):
-        t = torch.full((2000,), step)
-        eps_hat = model(x, t)
+    plot_loss(losses, OUT / "loss.png")
 
-        mean = (x - betas[step] / torch.sqrt(1 - alpha_bar[step]) * eps_hat) / torch.sqrt(alphas[step])
+    with torch.no_grad():
+        x = torch.randn(2000, 2)
+        snapshots = {99: x}
+        for step in reversed(range(T)):
+            t = torch.full((2000,), step)
+            eps_hat = model(x, t)
 
-        if step > 0:
-            x = mean + torch.sqrt(betas[step]) * torch.randn_like(x)
-        else:
-            x = mean
+            mean = (x - betas[step] / torch.sqrt(1 - alpha_bar[step]) * eps_hat) / torch.sqrt(alphas[step])
 
-        if step in (75, 50, 25, 10, 0):
-            snapshots[step] = x
+            if step > 0:
+                x = mean + torch.sqrt(betas[step]) * torch.randn_like(x)
+            else:
+                x = mean
+
+            if step in (75, 50, 25, 10, 0):
+                snapshots[step] = x
 
     plot_snapshots(snapshots, OUT / "sampling.png")

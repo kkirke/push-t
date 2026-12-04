@@ -8,7 +8,7 @@ later has to beat this. Open the videos to see what the task looks like:
 the blue circle is the agent, the grey T is the block, and the green T is the goal.
 """
 
-from pusht_dp.evaluate import RandomPolicy, evaluate, make_env
+from pusht_dp.evaluate import RandomPolicy, evaluate, make_env, save_video
 
 
 def main():
@@ -18,9 +18,12 @@ def main():
     print("action space:", env.action_space)
     print("info at reset:", {k: info[k] for k in ("pos_agent", "block_pose", "goal_pose")})
 
-    results = evaluate(RandomPolicy(), num_episodes=10, video_dir="outputs/explore_env", num_videos=2)
+    results = evaluate(RandomPolicy(), seeds=range(10))
     print(f"random policy: mean max reward {results['mean_max_reward']:.3f}, "
           f"success rate {results['success_rate']:.2f}")
+    videos = evaluate(RandomPolicy(), seeds=range(2), record=True)
+    for i, frames in enumerate(videos["frames"]):
+        save_video(frames, f"outputs/explore_env/episode_{i:03d}.mp4")
     print("videos saved to outputs/explore_env/")
 
 

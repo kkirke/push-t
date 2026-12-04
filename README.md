@@ -1,52 +1,75 @@
-# push-t
+# push-t: Diffusion Policy on Push-T (keypoints)
 
-A learning project: train a diffusion policy on the Push-T task, using
+EE 344 group project. We train a **diffusion policy** (Chi et al. 2023) on the Push-T task from
 keypoint observations ([`lerobot/pusht_keypoints`](https://huggingface.co/datasets/lerobot/pusht_keypoints))
-and the [`gym-pusht`](https://github.com/huggingface/gym-pusht) simulator for evaluation.
+and evaluate it in the [`gym-pusht`](https://github.com/huggingface/gym-pusht) simulator, against MSE
+regression baselines.
+
+**Result:** the tuned diffusion policy reaches **0.96 mean max reward and 83% success** on 100 held-out
+test episodes (80% on 200 further unseen seeds), vs. 13% for the best MSE baseline. See
+[`results/README.md`](results/README.md) for all numbers and where each one comes from.
 
 ## Setup
 
-Uses [uv](https://docs.astral.sh/uv/). Python 3.12; torch is pulled from the CUDA 13.0 index on Windows/Linux.
+Uses [uv](https://docs.astral.sh/uv/), Python 3.12. On Windows/Linux torch comes from the CUDA 13.0 index.
 
 ```
 uv sync
 uv run pytest
 ```
 
-## Learning path
+## Reproduce
 
-Each step adds one new idea.
+```
+# 1. train (checkpoints/<preset>/; ~1 min for baselines, ~45 min per diffusion model on an RTX 4050 laptop GPU)
+uv run python scripts/train.py linear
+uv run python scripts/train.py mlp_single
+uv run python scripts/train.py mlp_chunk
+uv run python scripts/train.py dp            # first run, paper defaults (500 epochs)
+uv run python scripts/train.py dp_final      # final model: 250 epochs, Ta=4, all demos
+uv run python scripts/train.py dp_250        # ablation reference + ablations
+uv run python scripts/train.py dp_absolute
+uv run python scripts/train.py dp_obs1
+uv run python scripts/train.py dp_small
 
-| Step | What | Where | Status |
-|---|---|---|---|
-| 1 | Look at the data and the simulator | `scripts/inspect_data.py`, `scripts/explore_env.py` | provided, run them |
-| 2 | MLP + MSE baseline; see where regression fails | `scripts/train_baseline.py` | **you write** |
-| 3 | DDPM on 2D toy data | `toy/toy_diffusion.py` | **you write** (data + plots provided) |
-| 4 | Diffusion policy on Push-T keypoints | `src/pusht_dp/` | **you write** |
+# 2. evaluate in the simulator -> results/*.csv
+#    "select" picks the dp_final checkpoint on dev seeds and must run before "main"
+uv run python scripts/run_experiments.py select main horizon ema training_length sampler ablations
+```
 
-Baselines to beat (50 eval episodes, mean of max reward per episode):
-random policy ≈ 0.18. The Diffusion Policy paper reports ≈ 0.9+ for state-based Push-T.
+`uv run python scripts/train.py --list` shows every preset's full configuration.
 
 ## Layout
 
 ```
 src/pusht_dp/
-  data.py       load dataset, Normalizer ([-1,1] scaling), PushTWindowDataset (obs/action windows)
-  evaluate.py   run a policy in gym-pusht, compute metrics, save videos
-scripts/        runnable entry points (exploration, training)
-toy/            2D diffusion playground
-tests/          windowing / normalization tests
-outputs/        plots, videos (gitignored)
+  data.py        dataset loading, episode split, [-1,1] normalizer, obs/action windows (relative actions)
+  models.py      MLP and conditional 1D U-Net (FiLM)
+  diffusion.py   cosine noise schedule, epsilon-prediction loss, DDPM and DDIM samplers
+  policy.py      Config, training loop (AdamW, cosine LR, EMA), checkpoints, ChunkPolicy (receding horizon)
+  evaluate.py    batched simulator evaluation (all seeds in lockstep), metrics, videos
+  plotting.py    shared figure style (colors per model)
+scripts/
+  train.py            train a preset
+  run_experiments.py  every simulator experiment -> results/
+  inspect_data.py, explore_env.py   data / simulator exploration
+toy/             2D two-cluster DDPM vs. MSE (motivating example)
+notebooks/
+  PushT_Compact_Group.ipynb    earlier iteration (Colab), kept for reference
+results/         evaluation CSVs and training histories (committed; see results/README.md)
+tests/
 ```
+
+## Evaluation protocol
+
+Episode score = max reward over the episode (goal coverage / 0.95, clipped to 1), as in the Diffusion
+Policy paper. Success = coverage > 95%. Episodes last at most 300 steps. Tuning uses dev seeds
+200000–200199; final numbers use held-out test seeds 100000–100099. `evaluate()` runs all seeds in
+lockstep with one batched network call per planning step (~1 min for 200 diffusion episodes).
 
 ## Resources
 
-For practice building reproducible training pipelines: look into Coreweave (formerly called Weights & Biases).
-
-For understanding how diffusion models actually work: there is a relatively advanced but really good tutorial on diffusion by Stanley Chan, as well as some nice video lectures by Yutong He (https://kellyyutonghe.github.io/10799S26/schedule/)
-
-For compute: UW students get 100 free Google Colab credits. You can also use Colab resources to run Python code that you develop locally (see https://github.com/googlecolab/google-colab-cli).
-
-Papers:
-- Ho et al. 2020, *Denoising Diffusion Probabilistic Models* 
-- Chi et al. 2023, *Diffusion Policy* — https://diffusion-policy.cs.columbia.edu/ 
+- Ho et al. 2020, *Denoising Diffusion Probabilistic Models*
+- Song et al. 2021, *Denoising Diffusion Implicit Models*
+- Chi et al. 2023, *Diffusion Policy* — https://diffusion-policy.cs.columbia.edu/
+- Stanley Chan's diffusion tutorial; Yutong He's lectures (https://kellyyutonghe.github.io/10799S26/schedule/)

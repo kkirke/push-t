@@ -55,3 +55,21 @@ def test_normalizer_roundtrip():
     np.testing.assert_allclose(zt.numpy(), z, atol=1e-5)
     n2 = Normalizer.from_state_dict(n.state_dict())
     np.testing.assert_allclose(n2.normalize(x), z)
+
+
+def test_relative_actions_subtract_current_agent_position():
+    ep = fake_episodes()
+    ds = PushTWindowDataset(ep, obs_horizon=2, pred_horizon=4, relative_actions=True)
+    raw = ds.action_normalizer.unnormalize(ds[1]["action"].numpy())
+    # Frame 1: actions are frames [0, 1, 2, 3]; agent position at frame 1 is 1.
+    np.testing.assert_allclose(raw[:, 0], [-1, 0, 1, 2], atol=1e-4)
+
+
+def test_train_val_split_is_by_episode():
+    from pusht_dp.data import train_val_split
+
+    ep = fake_episodes()
+    train, val = train_val_split(ep, val_frac=0.5, seed=0)
+    assert train.num_episodes == 1 and val.num_episodes == 1
+    assert len(train.obs) + len(val.obs) == len(ep.obs)
+    assert set(train.obs[:, 0]).isdisjoint(val.obs[:, 0])

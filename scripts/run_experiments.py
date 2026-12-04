@@ -1,0 +1,148 @@
+"""Evaluate trained checkpoints and write every table used by the notebook/report.
+
+    uv run python scripts/run_experiments.py            # all experiments
+    uv run python scripts/run_experiments.py main horizon
+
+Protocol: every design decision (action horizon, sampler, steps, EMA,
+training length, ablations) is made on DEV_SEEDS (200000-200049). The
+final comparison uses the held-out TEST_SEEDS (100000-100099), which are
+evaluated once per model. Outputs go to results/ as CSV.
+"""
+
+import sys
+import time
+from pathlib import Path
+
+import pandas as pd
+
+from pusht_dp.evaluate import DEV_SEEDS, TEST_SEEDS, RandomPolicy, evaluate, summarize
+from pusht_dp.policy import load_policy
+
+CK = Path("checkpoints")
+RES = Path("results")
+RES.mkdir(exist_ok=True)
+
+
+def run(policy, seeds, **tags):
+    t = time.time()
+    r = evaluate(policy, seeds)
+    row = {**tags, **summarize(r), "eval_time_s": time.time() - t}
+    print({k: (round(v, 3) if isinstance(v, float) else v) for k, v in row.items()})
+    episodes = pd.DataFrame({"seed": r["seeds"], "max_reward": r["max_reward"],
+                             "success": r["success"], "steps": r["steps"]}).assign(**tags)
+    return row, episodes
+
+
+def save(name, rows, episodes=None):
+    pd.DataFrame(rows).to_csv(RES / f"{name}.csv", index=False)
+    if episodes:
+        pd.concat(episodes).to_csv(RES / f"{name}_episodes.csv", index=False)
+
+
+def exp_main():
+    """Headline comparison on the held-out test seeds. Diffusion is stochastic,
+    so it is evaluated with 3 sampling seeds."""
+    rows, eps = [], []
+    r, e = run(RandomPolicy(), TEST_SEEDS, model="random", sample_seed=0); rows.append(r); eps.append(e)
+    for name in ["linear", "mlp_single", "mlp_chunk"]:
+        r, e = run(load_policy(CK / name / "model.pt"), TEST_SEEDS, model=name, sample_seed=0)
+        rows.append(r), eps.append(e)
+    # "dp" = first run with paper defaults (500 epochs, Ta=8); "dp_final" = tuned.
+    for name, f in [("dp", CK / "dp" / "model.pt"), ("dp_final", CK / "dp_final" / "best.pt")]:
+        p = load_policy(f)
+        for s in range(3):
+            r, e = run(p.reseed(s), TEST_SEEDS, model=name, sample_seed=s)
+            rows.append(r), eps.append(e)
+    save("main", rows, eps)
+
+
+def exp_select():
+    """Pick the final checkpoint (every 25 epochs) on the dev seeds -> best.pt."""
+    import shutil
+    rows = []
+    files = sorted((CK / "dp_final").glob("epoch*.pt")) + [CK / "dp_final" / "model.pt"]
+    for f in files:
+        p = load_policy(f)
+        epoch = int(f.stem[5:]) if f.stem.startswith("epoch") else p.cfg.epochs
+        rows.append(run(p.reseed(0), DEV_SEEDS, epoch=epoch, file=f.name)[0])
+    save("final_selection", rows)
+    best = max(rows, key=lambda r: (r["success_rate"], r["mean_max_reward"]))
+    print("selected", best["file"])
+    shutil.copy(CK / "dp_final" / best["file"], CK / "dp_final" / "best.pt")
+
+
+def exp_horizon():
+    """How many actions to execute before replanning (receding horizon)."""
+    rows = []
+    for name in ["dp", "mlp_chunk"]:
+        p = load_policy(CK / name / "model.pt")
+        for ta in [1, 2, 4, 8, 12, 15]:
+            p.action_horizon = ta
+            rows.append(run(p.reseed(0), DEV_SEEDS, model=name, action_horizon=ta)[0])
+    save("horizon", rows)
+
+
+def exp_sampler():
+    """Number of denoising steps: quality vs. inference cost."""
+    import torch
+    p = load_policy(CK / "dp_final" / "best.pt")
+    rows = []
+    for sampler, steps in [("ddim", 2), ("ddim", 4), ("ddim", 8), ("ddim", 16), ("ddim", 32), ("ddim", 100), ("ddpm", 100)]:
+        p.sampler, p.sample_steps = sampler, steps
+        # Latency of one planning call for a single environment.
+        import numpy as np
+        x = np.random.default_rng(0).uniform(100, 400, (1, p.obs_horizon, 18)).astype("float32")
+        p.predict(x)
+        torch.cuda.synchronize()
+        t = time.time()
+        for _ in range(20):
+            p.predict(x)
+        torch.cuda.synchronize()
+        ms = (time.time() - t) / 20 * 1000
+        rows.append(run(p.reseed(0), DEV_SEEDS, sampler=sampler, steps=steps, latency_ms=ms)[0])
+    save("sampler", rows)
+
+
+def exp_ema():
+    rows = []
+    for which in ["model", "model_raw"]:
+        p = load_policy(CK / "dp" / f"{which}.pt")
+        rows.append(run(p.reseed(0), DEV_SEEDS, weights="EMA" if which == "model" else "raw")[0])
+    save("ema", rows)
+
+
+def exp_training_length():
+    """Success vs. training epochs, from the intermediate EMA checkpoints."""
+    rows = []
+    for f in sorted((CK / "dp").glob("epoch*.pt")) + [CK / "dp" / "model.pt"]:
+        epoch = int(f.stem[5:]) if f.stem.startswith("epoch") else load_policy(f).cfg.epochs
+        rows.append(run(load_policy(f).reseed(0), DEV_SEEDS, epoch=epoch)[0])
+    save("training_length", rows)
+
+
+def exp_ablations():
+    rows = []
+    for name, desc in [("dp_250", "reference (250 epochs, Ta=4)"), ("dp_absolute", "absolute actions"),
+                       ("dp_obs1", "1 obs frame"), ("dp_small", "small U-Net")]:
+        f = CK / name / "model.pt"
+        if not f.exists():
+            print("skip", name)
+            continue
+        rows.append(run(load_policy(f).reseed(0), DEV_SEEDS, model=name, change=desc)[0])
+    save("ablations", rows)
+
+
+def copy_histories():
+    """Mirror training curves into results/ (checkpoints/ is not committed)."""
+    import shutil
+    for f in CK.glob("*/history.json"):
+        shutil.copy(f, RES / f"history_{f.parent.name}.json")
+
+
+EXPERIMENTS = {"histories": copy_histories, "select": exp_select, "main": exp_main, "horizon": exp_horizon, "sampler": exp_sampler, "ema": exp_ema,
+               "training_length": exp_training_length, "ablations": exp_ablations}
+
+if __name__ == "__main__":
+    for name in sys.argv[1:] or EXPERIMENTS:
+        print(f"=== {name}")
+        EXPERIMENTS[name]()

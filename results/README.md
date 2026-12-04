@@ -1,0 +1,38 @@
+# Results
+
+Produced by `scripts/run_experiments.py`, which loads checkpoints trained by `scripts/train.py`.
+Episode score = max reward over the episode (goal coverage / 0.95, clipped to 1). Success = coverage > 95%.
+Seed sets: **dev** 200000–200199 (all tuning decisions), **test** 100000–100099 (final numbers, held out).
+`*_se` columns are standard errors over episodes.
+
+## Headline (test seeds, 100 episodes)
+
+| Model | Mean max reward | Success |
+|---|---|---|
+| Random | 0.13 | 0% |
+| Linear regression (MSE) | 0.12 | 0% |
+| MLP (MSE) | 0.53 | 2% |
+| MLP + action chunking (MSE) | 0.64 | 13% |
+| Diffusion, paper defaults (`dp`: 500 epochs, Ta=8) | 0.92 | 50% (45 / 55 / 51 over 3 sampling seeds) |
+| **Diffusion, tuned (`dp_final`)** | **0.96** | **83% (77 / 85 / 86 over 3 sampling seeds)** |
+
+Independent re-check of `dp_final` (`checkpoints/dp_final/best.pt` = epoch 175):
+the test numbers reproduce exactly in a fresh process; on 200 fresh seeds (300000–300199, never used
+for anything else) success is 80% (reward 0.95); running 50 test episodes one at a time (unbatched) gives 78%.
+A conservative summary is **80–83% success**.
+
+## Files
+
+| File | What | Model / seeds |
+|---|---|---|
+| `main.csv`, `main_episodes.csv` | headline comparison (per-run and per-episode) | all models, test seeds |
+| `final_selection.csv` | `dp_final` checkpoint every 25 epochs; best (epoch 175) was copied to `best.pt` | dev, 200 episodes |
+| `training_length.csv` | first run `dp`, checkpoint every 50 epochs: success peaks at epoch 200–250 then falls | dev, 200 episodes |
+| `horizon.csv` | number of executed actions Ta before replanning (Ta=4 best for diffusion, 8 for MLP chunk) | `dp`, `mlp_chunk`; dev, 200 episodes |
+| `ema.csv` | EMA vs. raw weights (no significant difference) | `dp`; dev, 200 episodes |
+| `sampler.csv` | DDIM 2–100 steps and DDPM 100 steps | `dp`; dev, **50** episodes (200000–200049). Latency column is inflated: measured while another training job shared the GPU |
+| `history_*.json` | per-epoch train / validation loss (`dp_final` has no validation split) | — |
+
+Not yet run: the architecture ablations (`dp_absolute`, `dp_obs1`, `dp_small`); `dp_250` (reference) is
+trained but not evaluated. `scripts/run_experiments.py sampler` now targets `dp_final`; rerun it on an idle
+GPU to refresh `sampler.csv`.
