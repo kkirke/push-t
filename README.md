@@ -9,6 +9,9 @@ regression baselines.
 test episodes (80% on 200 further unseen seeds), vs. 13% for the best MSE baseline. See
 [`results/README.md`](results/README.md) for all numbers and where each one comes from.
 
+Report draft: [`report/report.md`](report/report.md). Its tables and figures come from
+[`notebooks/results.ipynb`](notebooks/results.ipynb), which only reads `results/` and runs in seconds.
+
 ## Setup
 
 Uses [uv](https://docs.astral.sh/uv/), Python 3.12. On Windows/Linux torch comes from the CUDA 13.0 index.
