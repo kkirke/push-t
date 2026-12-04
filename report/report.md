@@ -1,0 +1,332 @@
+# Diffusion Policy on Push-T from keypoints
+
+EE 344 final project, draft. Brian Chen, Dash, James Baek, Kaiqi Wang, Kaylee Kirkelie
+
+> **Status of this draft.** Sections 1, 3, 4, 5 and 6 are written and backed by numbers in the repo.
+> Places marked **TODO (name)** still need someone's input. Every number below comes from
+> `notebooks/results.ipynb`. If you change a number, change it there first.
+
+## Abstract
+
+We train a diffusion policy (Chi et al., 2023) to solve Push-T from low-dimensional keypoint
+observations. We compare it with regression baselines trained on the same 206 human demonstrations.
+On 100 held-out test episodes, our tuned diffusion policy reaches **83% success** and **0.96 mean max
+reward**. The best MSE baseline, an MLP that also predicts action chunks, reaches 13%. On another 200
+unseen seeds the tuned policy reaches 80%. Our main findings come from the tuning process:
+
+1. Validation loss is a poor signal for choosing a checkpoint. It bottoms out around epoch 40–50,
+   while simulator success keeps rising until roughly epoch 175–200. Three of us found this
+   independently, in two separate codebases.
+2. The number of actions executed before replanning matters, and the best value depends on the
+   model and sampler.
+3. The remaining failures are mostly near misses. The policy gets the T almost into place and then
+   cannot finish the last few percent of alignment.
+
+## 1. Introduction
+
+Push-T is a 2D manipulation task. A circular pusher has to slide a T-shaped block until it covers
+a fixed T-shaped target. The task looks simple, but the demonstrations are multimodal: when the
+block needs to rotate, a human might push on either side of it, and both choices are fine. A policy
+trained with mean squared error learns the average of these choices, which is often an action
+nobody would actually take, such as pushing the middle of the block or hesitating between two
+plans. Diffusion policies instead learn the whole distribution of actions and sample from it, so
+they can commit to one mode at a time. That is the main reason Chi et al. introduced them, and
+Push-T is one of their benchmarks.
+
+Our goal was to reimplement this idea at a smaller scale and with keypoint observations instead of
+images. We wanted to find out (a) how much the generative objective helps compared with regression
+on exactly the same data, and (b) which design choices actually matter for closed-loop success.
+Most of our effort went into (b), because the first diffusion models we trained were far from
+the paper's numbers and the obvious metrics did not tell us why.
+
+## 2. Related work
+
+> **TODO (Dash):** adapt the literature review from the proposal. Suggested anchors, all cited somewhere below:
+> DDPM (Ho et al., 2020) and DDIM (Song et al., 2021) for the generative model and fast sampler;
+> the cosine noise schedule (Nichol & Dhariwal, 2021); Diffusion Policy (Chi et al., 2023), which
+> introduced action chunking with receding-horizon execution and the 1D temporal U-Net with FiLM conditioning
+> (Perez et al., 2018); Implicit Behavioral Cloning (Florence et al., 2021), which the Push-T task is adapted
+> from and which is the main earlier attempt at handling multimodal demonstrations. One or two sentences
+> each, plus where our setup differs from the paper: keypoints instead of images, a smaller compute budget,
+> and success rate reported alongside max reward.
+
+## 3. Setup
+
+**Data.** We use `lerobot/pusht_keypoints`, which has 206 human demonstrations and 25,650 frames at
+10 Hz. An observation has 18 numbers: the pusher's (x, y) position and the (x, y) positions of 8
+keypoints on the T block. An action is the (x, y) target that the pusher is driven toward. When we
+need a validation set, we split by episode rather than by frame, so that frames from the same
+demonstration never appear on both sides of the split.
+
+**Simulator and metric.** We evaluate in `gym-pusht` with `obs_type="environment_state_agent_pos"`,
+which returns the same 18 numbers. Each step's reward is the fraction of the target the block
+covers, divided by 0.95 and clipped to 1. An episode counts as a **success** once coverage exceeds
+95%, and episodes are capped at 300 steps. Following the paper, we report **mean max reward**, the
+best reward in each episode averaged over episodes. We also report **success rate**, because
+max reward hides a lot: an episode that gets stuck at 90% coverage scores 0.95 but never
+finishes the task.
+
+**Seeds.** Every simulator seed sets one starting configuration. Early on, we reported numbers
+from 10 seeds, and the ±30-point uncertainty made it hard to tell real improvements from noise.
+After that, we kept separate seed sets for tuning and for final results:
+
+| Seeds | Used for |
+| --- | --- |
+| 200000–200199 | dev: every tuning decision for the main pipeline (`src/pusht_dp`) |
+| 100000–100099 | test: the headline table, touched once at the end |
+| 300000–300199 | a second unseen set, used once to re-check the final model |
+| 300000–300099, 400000–400099 | dev and held-out sets for Kaiqi's side experiments (`pusht/`, PR #1) |
+
+Intervals are 95% Wilson intervals over episodes. Diffusion results pool 3 sampling seeds over the
+same 100 starts. These pooled intervals are a bit optimistic, because the three runs share starting
+configurations.
+
+## 4. Methods
+
+All learned policies share the same data pipeline, the same normalization, and the same receding-horizon
+execution. The only thing that changes between them is the training objective.
+
+**Baselines (MSE regression).**
+- *Linear*: a single linear layer from the current observation to the next action.
+- *MLP*: 3 hidden layers of 256 units. It takes the current observation and outputs the next action.
+- *MLP + chunking*: the same MLP, but it sees the last 2 observations and predicts the next 16 actions
+  relative to the pusher's position, then executes 8 of them. In other words, this is the diffusion policy's
+  input/output setup with a regression loss. It separates the effect of chunking from the effect of
+  the diffusion objective.
+
+**Diffusion policy.** The network is a conditional 1D U-Net over time, as in Chi et al.: down-sampling
+channels (128, 256, 512) and 16.6M parameters. The observation history and the diffusion step are
+injected through FiLM in every residual block. We train it to predict the noise added to a
+16-step action chunk, with a cosine schedule over K = 100 diffusion steps. At inference time, we start
+from Gaussian noise and denoise with DDIM in 16 steps, clipping the predicted clean actions to the
+range of the training data at each step. The policy sees the last To = 2 observations, predicts
+Tp = 16 actions relative to the current pusher position, executes the first Ta of them, and then
+replans. We train with AdamW (lr 1e-4, weight decay 1e-6, 500 warm-up steps, cosine decay) and keep an
+exponential moving average (EMA) of the weights, which is what we evaluate.
+
+- `dp`: the paper's defaults, Ta = 8, 500 epochs.
+- `dp_final`: the tuned model. It uses Ta = 4, 250 epochs, and all 206 demonstrations (no validation split).
+  We save a checkpoint every 25 epochs and pick one by success on the **dev** seeds. Epoch 175 won.
+
+**A second, smaller implementation.** Kaiqi built an independent version in `pusht/` (PR #1), starting
+from the group's Colab notebook. It uses a 284K-parameter temporal U-Net (about 60x smaller), To = 3,
+z-score normalization, Adam at lr 1e-3, EMA decay 0.995, and 100-step DDIM. It is clearly the weaker
+model: 58% success on its held-out seeds, versus about 80% for `dp_final`. It is useful here because
+it lets us check which findings hold across very different models.
+
+## 5. Results
+
+![headline](figures/headline.png)
+
+| Policy | Mean max reward | Success | 95% CI |
+| --- | ---: | ---: | --- |
+| Random | 0.13 | 0% | 0–4% |
+| Linear (MSE) | 0.12 | 0% | 0–4% |
+| MLP (MSE) | 0.53 | 2% | 1–7% |
+| MLP + chunking (MSE) | 0.64 | 13% | 8–21% |
+| Diffusion, paper defaults (`dp`) | 0.92 | 50% | 45–56% |
+| **Diffusion, tuned (`dp_final`)** | **0.96** | **83%** | **78–87%** |
+
+*Test seeds 100000–100099. Diffusion pools 3 sampling seeds (77%, 85%, 86% for `dp_final`).*
+
+The gap between regression and diffusion is large, and chunking alone does not close it. Going from
+the single-step MLP to the chunked MLP raises success from 2% to 13%, but the same input/output
+setup trained as a diffusion model reaches 50% even with the untuned defaults. Most of the improvement
+therefore comes from the generative objective, not from predicting chunks.
+
+The distribution of max reward per episode shows what this looks like:
+
+![max reward distribution](figures/max_reward_distribution.png)
+
+The MLP baselines are spread across the whole range. Many of their episodes stay near zero, because
+the pusher drifts or stalls instead of committing to one way of pushing. The diffusion policies put
+almost all of their episodes in the top bin.
+
+**Is 83% real?** We checked it in three ways. The test numbers reproduce exactly when re-run in a
+fresh process. On 200 more seeds (300000–300199) that were never used for anything else, the
+result is 80%. Evaluating 50 test episodes one at a time instead of batched gives 78%. We think
+**80–83%** is the honest number to report.
+
+> **TODO (Dash/Brian):** one or two sentences comparing with the paper's Push-T keypoint numbers (which table, and
+> whether they report max reward over the last checkpoints or over the best one). Dash mentioned our rewards are close.
+
+## 6. What actually mattered
+
+### 6.1 Validation loss does not pick good checkpoints
+
+This finding changed our results the most. The group's first notebook kept the checkpoint with the
+lowest validation loss. Brian noticed that this checkpoint was always around epoch 42, so training
+for 80, 200, or 500 epochs had returned essentially the same model. Once we stopped doing that, all three of us
+saw the same pattern in separate runs:
+
+![validation loss vs success](figures/val_loss_vs_success.png)
+
+On the left, for the 16.6M model, validation loss is lowest at epoch 41 and then rises steadily.
+Over the same period, dev success climbs from 34% at epoch 50 to 69% at epoch 200, then slowly
+declines. On the right, for the 284K model, the lowest-validation-loss checkpoint (epoch 53) gets 23%
+on held-out seeds, while the final EMA weights after 300 epochs get 56%, even though their validation
+loss is about 25% higher. Brian's runs on seeds 300000–300049 agree: the best-validation checkpoint
+got 42%, and the final EMA weights after 500 epochs got 58%.
+
+We think this happens because validation loss measures something different from what we care about.
+The validation loss is the average noise-prediction error over all diffusion steps and all frames of
+held-out demonstrations. A model can keep getting sharper at the few low-noise steps and the few
+precise frames that decide whether the T actually lands, while getting slightly worse on average.
+Validation loss also never sees the policy's own mistakes, because it is computed on human states,
+not on the states the policy drives itself into. The same mismatch shows up for the MLP (Section 6.4),
+where lower validation error came with worse simulator reward.
+
+In practice, we choose checkpoints by **simulator success on dev seeds**. For `dp_final`, success was
+flat at about 78–83% between epochs 100 and 225 (see the notebook), so the exact choice of epoch 175
+matters less than not stopping at epoch 40.
+
+### 6.2 How many actions to execute before replanning
+
+![action horizon](figures/action_horizon.png)
+
+For the 16.6M model with 16 DDIM steps, Ta = 4 is best (61% on dev, versus 51% at the paper's Ta = 8
+and 49% at Ta = 1). That result is why `dp_final` uses Ta = 4. The chunked MLP peaks at Ta = 8. The small
+284K model with 100 DDIM steps behaves differently: it does best when it replans every step
+(Ta = 1, 70%) and gets steadily worse as Ta grows. Brian's small model shows the same, 58% at Ta = 1
+and 28% at Ta = 8.
+
+Replanning more often lets the policy react to where the block actually is. The cost is that
+consecutive plans can choose different modes and make the pusher jitter. Our guess is that a model
+whose samples are more consistent from one step to the next can afford to replan every step, while a
+model that switches modes more often needs a few committed steps. We have not tested this directly,
+so we only report it as a hypothesis. The practical lesson is that Ta should be tuned for each model,
+not copied from the paper.
+
+### 6.3 Denoising steps, sampler, and EMA
+
+![sampler steps](figures/sampler_steps.png)
+
+For the 16.6M model, anything from 4 to 32 DDIM steps gives similar success (50–60% on 50 dev episodes).
+At 2 steps it fails completely. 100-step DDPM is slightly better (64%) but about 7x slower per decision than 16-step DDIM.
+These are 50-episode estimates, so each point has an uncertainty of about ±14 points. The small model
+is much more sensitive: it needs about 100 steps, gets 45% at 25 steps, and gets 2% at 10 steps. One
+likely reason is that it clips predicted actions to the workspace in z-score units, which is much looser
+than the [−1, 1] clip in the main pipeline, so early denoising steps with few iterations can go far off.
+We have not confirmed this.
+
+EMA weights versus raw weights made no measurable difference for `dp` (51% vs. 54% on 200 dev episodes).
+
+### 6.4 More observation history hurts the MLP (Kaiqi)
+
+A natural first idea for helping the MLP is to give it more context. We fed the single-step MLP the last
+1, 2, or 4 observations. As a control, we also gave it the current observation repeated 4 times. That
+control has exactly the same network size as the 4-frame model but contains no additional information.
+
+![history MLP](figures/history_mlp.png)
+
+| Input | Validation MSE | Mean max reward (3 training seeds) | Success |
+| --- | ---: | ---: | ---: |
+| current observation | 0.029 | 0.38 (0.35–0.41) | 3% |
+| last 2 observations | 0.008 | 0.22 (0.19–0.24) | 0% |
+| last 4 observations | 0.009 | 0.17 (0.15–0.21) | 0% |
+| current observation ×4 (control) | 0.030 | 0.46 (0.42–0.50) | 6% |
+
+History cut validation error by almost 4x, but it also cut simulator reward roughly in half, and this
+happened for all three training seeds. The 4-frame model also lost to the same-size control for every
+seed, so the problem is not simply the larger input layer. Our reading is that with history the MLP
+learns to extrapolate the demonstrator's recent motion. On held-out demonstrations this is almost
+always right, which explains the low MSE. In closed loop, though, it lets the policy's own small errors
+continue as momentum. The policy also spends a little more time stalled, moving less than 1 pixel on 64–66% of
+steps versus 61% for the single-frame model, though that difference is small. We have not tested the momentum
+explanation directly. This is the same mismatch as in Section 6.1, in a model simple enough to
+see it clearly. It also suggests why the diffusion policy uses only a short history (To = 2).
+
+### 6.5 Oversampling the end of demonstrations (Kaiqi)
+
+Since most failures happen during final alignment (Section 7), we tried sampling the last 25% of every
+demonstration 3x as often during training ("late3x"). With the small model it was better at every
+comparison we ran: 28% → 42% at 80 epochs (dev seeds), and 52% → 56% at 300 epochs (held-out seeds). However, every
+comparison used a single training seed, and the intervals are about ±10 points. We therefore cannot claim
+a reliable effect. An earlier comparison that suggested 20% → 40% used only 10 seeds (2 vs. 4 successes).
+
+### 6.6 Model size (Brian)
+
+> **TODO (Brian):** your FiLM U-Net run (16.7M params + late weighting): 58% (44–71%) on 300000–300049, no better
+> than the small model at ~3x the compute. Add a sentence on why you think it overfit, and push the result file
+> so the notebook can plot it. Note that `dp_final` is also ~16.6M and reaches 80%+, so the difference is
+> probably training settings (lr 1e-4 + cosine + Ta = 4), not size alone. Worth a line.
+
+## 7. How the policy fails
+
+Kaiqi's near-miss analysis (`python -m pusht.near_miss`, PR #1) sorts each episode by the best coverage
+it ever reaches. Episodes are labeled success (> 95%), near miss (85–95%), partial (50–85%), or far
+(< 50%).
+
+![failure buckets](figures/failure_buckets.png)
+
+For the small model, almost all failures are near misses. Training longer mostly turns near misses
+into successes and does not change the number of "far" episodes, which stays at 2–4 out of 50. The
+same holds for the main pipeline: of the 52 failed `dp_final` test episodes, 71% still reached more
+than 85% coverage.
+
+![near-miss traces](figures/near_miss_traces.png)
+
+The coverage traces show what goes wrong. A typical near miss reaches about 90% coverage well before
+the time limit, then spends the rest of the episode making small corrections between 75% and 94%
+without crossing 95%. Sometimes one of these corrections pushes the block out of the target
+altogether. About a third of failures are still improving in their last 30 steps, so some are
+simply slow. Successful episodes take a median of about 185–200 of their 300 steps, which does not
+leave much slack.
+
+So the hard part is not finding the right pushing strategy, which diffusion already handles. It is
+the last few millimeters of alignment, where a 2-pixel error in the action matters and where the
+demonstrations themselves are most varied.
+
+## 8. Limitations and next steps
+
+- **One training run per setting.** Except for the 3 training seeds of the small model, every ablation
+  compares single training runs. Training seed alone moved the small model between 56% and 60% on
+  held-out seeds and between 64% and 74% on the 50-seed set, which is as large as some of the effects
+  we report.
+- **Ablations that have not run yet.** `dp_absolute` (absolute instead of relative actions), `dp_obs1`
+  (no history), and `dp_small` are configured but not yet evaluated. **TODO (Kaylee):** fill in if they
+  finish before the final report.
+- **Keypoints, not images.** Keypoint observations remove the perception problem, so our numbers are not
+  comparable to the paper's image-based results.
+- **Next experiments,** in order of expected value: (1) a precision-focused final phase, such as more
+  denoising steps or Ta = 1 once coverage passes ~85%, since that is where failures happen; (2) a few
+  training seeds of `dp_final` to put an interval on the headline; (3) checking the paper's claim that
+  diffusion handles multimodality better, by measuring how often consecutive plans switch sides of
+  the block.
+
+## 9. Contributions
+
+> **TODO (everyone):** each person edits their own line.
+
+- **Kaiqi Wang**: merged the baseline code into one package with a shared evaluation path (PR #1). Wrote
+  an independent diffusion-policy implementation with batched lockstep evaluation and tests. Ran the
+  checkpoint-selection, execution-horizon, sampler-steps, late-weighting, and training-seed experiments
+  on separate dev and held-out seed sets. Ran the observation-history MLP ablation with a same-size
+  control, and wrote the near-miss failure analysis. Wrote the results notebook and this report draft.
+- **Kaylee Kirkelie**: TODO
+- **Brian Chen**: TODO
+- **Dash**: TODO
+- **James Baek**: TODO
+
+## Reproducing
+
+```sh
+uv sync
+uv run jupyter nbconvert --to notebook --execute notebooks/results.ipynb   # all tables and figures, ~10 s
+```
+
+Training and evaluation commands for the main pipeline are in the top-level `README.md`. Kaiqi's side
+experiments (`results/kaiqi/`) come from the `pusht/` package in PR #1:
+`python -m pusht.diffusion_policy train|eval`, `python -m pusht.history_mlp --repeat-control`, and
+`python -m pusht.near_miss`.
+
+## References
+
+- Chi, C., Feng, S., Du, Y., Xu, Z., Cousineau, E., Burchfiel, B., and Song, S. *Diffusion Policy: Visuomotor
+  Policy Learning via Action Diffusion.* RSS 2023.
+- Florence, P., et al. *Implicit Behavioral Cloning.* CoRL 2021.
+- Ho, J., Jain, A., and Abbeel, P. *Denoising Diffusion Probabilistic Models.* NeurIPS 2020.
+- Nichol, A., and Dhariwal, P. *Improved Denoising Diffusion Probabilistic Models.* ICML 2021.
+- Perez, E., Strub, F., de Vries, H., Dumoulin, V., and Courville, A. *FiLM: Visual Reasoning with a General
+  Conditioning Layer.* AAAI 2018.
+- Song, J., Meng, C., and Ermon, S. *Denoising Diffusion Implicit Models.* ICLR 2021.
