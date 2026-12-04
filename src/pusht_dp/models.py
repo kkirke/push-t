@@ -13,11 +13,17 @@ from torch import nn
 
 
 class MLP(nn.Module):
-    """obs history (flattened) -> action chunk. Trained with MSE."""
+    """obs history (flattened) -> action chunk. Trained with MSE.
 
-    def __init__(self, obs_dim: int, obs_horizon: int, pred_horizon: int, hidden: int = 256, depth: int = 3):
+    repeat_current=True feeds the newest observation To times instead of the
+    real history: same input size and parameter count, no extra information.
+    It is the control for the observation-history ablation."""
+
+    def __init__(self, obs_dim: int, obs_horizon: int, pred_horizon: int, hidden: int = 256, depth: int = 3,
+                 repeat_current: bool = False):
         super().__init__()
         self.pred_horizon = pred_horizon
+        self.repeat_current = repeat_current
         layers, d = [], obs_dim * obs_horizon
         for _ in range(depth):
             layers += [nn.Linear(d, hidden), nn.ReLU()]
@@ -26,6 +32,8 @@ class MLP(nn.Module):
         self.net = nn.Sequential(*layers)
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
+        if self.repeat_current:
+            obs = obs[:, -1:].expand(-1, obs.shape[1], -1)
         return self.net(obs.flatten(1)).view(-1, self.pred_horizon, 2)
 
 

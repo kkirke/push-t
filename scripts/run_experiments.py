@@ -9,10 +9,12 @@ final comparison uses the held-out TEST_SEEDS (100000-100099), which are
 evaluated once per model. Outputs go to results/ as CSV.
 """
 
+import json
 import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from pusht_dp.evaluate import DEV_SEEDS, TEST_SEEDS, RandomPolicy, evaluate, summarize
@@ -132,6 +134,44 @@ def exp_ablations():
     save("ablations", rows)
 
 
+def exp_history_mlp():
+    """Observation-history ablation for the single-step MLP: 1, 2 or 4 observed frames,
+    plus a same-size control that repeats the current frame. 3 training seeds each.
+    Train first: scripts/train.py <preset> [--seed s --name <preset>_s<s>]."""
+    rows = []
+    for name in ["mlp_single", "mlp_h2", "mlp_h4", "mlp_repeat4"]:
+        for s in range(3):
+            d = CK / (name if s == 0 else f"{name}_s{s}")
+            if not (d / "model.pt").exists():
+                print("skip", d)
+                continue
+            val = json.loads((d / "history.json").read_text())["val_loss"][-1]
+            rows.append(run(load_policy(d / "model.pt"), DEV_SEEDS, model=name, train_seed=s, val_mse=val)[0])
+    save("history_mlp", rows)
+
+
+def exp_failures():
+    """Failure analysis of the final model on the test seeds: where do episodes stall?"""
+    from pusht_dp import failures
+    f = CK / "dp_final" / "best.pt"
+    if not f.exists():
+        print("skip: needs", f)
+        return
+    p = load_policy(f)
+    tables, traces = [], {}
+    for s in range(3):
+        r = evaluate(p.reseed(s), TEST_SEEDS)
+        tables.append(failures.episode_table(r).assign(sample_seed=s))
+        for seed, c, ok in zip(r["seeds"], r["coverage"], r["success"]):
+            if not ok:  # keep the traces of failed episodes for the notebook's plot
+                traces[f"{s}_{seed}"] = np.round(c, 4).tolist()
+    eps = pd.concat(tables)
+    eps.to_csv(RES / "failures_episodes.csv", index=False)
+    pd.DataFrame([failures.summarize(eps)]).to_csv(RES / "failures.csv", index=False)
+    (RES / "failures_traces.json").write_text(json.dumps(traces))
+    print(failures.summarize(eps))
+
+
 def copy_histories():
     """Mirror training curves into results/ (checkpoints/ is not committed)."""
     import shutil
@@ -140,7 +180,8 @@ def copy_histories():
 
 
 EXPERIMENTS = {"histories": copy_histories, "select": exp_select, "main": exp_main, "horizon": exp_horizon, "sampler": exp_sampler, "ema": exp_ema,
-               "training_length": exp_training_length, "ablations": exp_ablations}
+               "training_length": exp_training_length, "ablations": exp_ablations,
+               "history_mlp": exp_history_mlp, "failures": exp_failures}
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or EXPERIMENTS:

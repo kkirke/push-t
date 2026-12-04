@@ -93,15 +93,26 @@ class ChunkPolicy:
         return a
 
     def predict(self, obs_history: np.ndarray) -> np.ndarray:
-        start = self.cfg.obs_horizon - 1
+        # Chunks start at the oldest observed frame; a current-only MLP returns just the current action.
+        start = 0 if self.cfg.extra.get("current_only") else self.cfg.obs_horizon - 1
         return self.predict_chunk(obs_history)[:, start:start + self.action_horizon]
 
 
 def build_net(cfg: Config):
     if cfg.kind == "diffusion":
         return ConditionalUnet1D(OBS_DIM, cfg.obs_horizon, ACTION_DIM, down_dims=tuple(cfg.down_dims))
-    return MLP(OBS_DIM, cfg.obs_horizon, cfg.pred_horizon, hidden=cfg.mlp_hidden,
-               depth=cfg.extra.get("mlp_depth", 3))  # depth 0 = linear regression
+    # extra["current_only"]: predict just the action at the current frame (the
+    # last of the To observed frames) instead of a chunk. Used by the
+    # observation-history ablation so every variant has the same target.
+    out = 1 if cfg.extra.get("current_only") else cfg.pred_horizon
+    return MLP(OBS_DIM, cfg.obs_horizon, out, hidden=cfg.mlp_hidden,
+               depth=cfg.extra.get("mlp_depth", 3),  # depth 0 = linear regression
+               repeat_current=cfg.extra.get("repeat_current", False))
+
+
+def mlp_target(cfg: Config, a):
+    """Training target for the MLP: the whole chunk, or only the current action."""
+    return a[:, cfg.obs_horizon - 1:cfg.obs_horizon] if cfg.extra.get("current_only") else a
 
 
 def train(cfg: Config, out_dir: str | Path = "checkpoints", device: str | None = None, log=print) -> ChunkPolicy:
@@ -144,7 +155,7 @@ def train(cfg: Config, out_dir: str | Path = "checkpoints", device: str | None =
     def loss_fn(model, x, a):
         if cfg.kind == "diffusion":
             return schedule.loss(model, a, x)
-        return torch.nn.functional.mse_loss(model(x), a)
+        return torch.nn.functional.mse_loss(model(x), mlp_target(cfg, a))
 
     @torch.no_grad()
     def val_loss(model):
@@ -155,7 +166,7 @@ def train(cfg: Config, out_dir: str | Path = "checkpoints", device: str | None =
             pred = torch.cat([model(schedule.add_noise(va[i:i + 4096], val_k[i:i + 4096], val_eps[i:i + 4096]),
                                     val_k[i:i + 4096], vx[i:i + 4096]) for i in range(0, len(vx), 4096)])
             return torch.nn.functional.mse_loss(pred, val_eps).item()
-        return torch.nn.functional.mse_loss(model(vx), va).item()
+        return torch.nn.functional.mse_loss(model(vx), mlp_target(cfg, va)).item()
 
     log(f"[{cfg.name}] {cfg.kind}: {n_params / 1e6:.2f}M params, {len(tx)} train / {0 if vx is None else len(vx)} val windows, "
         f"{total} steps on {device}")
