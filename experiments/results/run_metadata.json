@@ -1,0 +1,9 @@
+{
+  "base_commit": "be5041a2fb80a3dbce6214bce0d82c6050338019",
+  "command": "python -m pusht.history_mlp --repeat-control",
+  "python": "3.13.16",
+  "device": "CPU",
+  "threads": 2,
+  "date": "2026-11-13",
+  "note": "Local uncommitted implementation. Fixed 100 epochs; no simulator-based checkpoint selection. Environment reset observation-space warnings occurred; execution completed for each recorded run."
+}
