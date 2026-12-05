@@ -37,6 +37,7 @@ MAX_STEPS = 300
 TEST_SEEDS = list(range(100_000, 100_100))  # final numbers in the report
 DEV_SEEDS = list(range(200_000, 200_200))  # used for every tuning decision (200 episodes)
 FRESH_SEEDS = list(range(300_000, 300_200))  # final re-check, never used for anything else
+EXTRA_SEEDS = list(range(500_000, 500_500))  # more held-out layouts for the precision comparison (unused elsewhere)
 
 
 class Policy(Protocol):

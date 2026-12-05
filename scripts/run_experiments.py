@@ -164,25 +164,46 @@ def exp_precision():
     save("precision", rows)
 
 
-def exp_precision_final():
-    """Best dev setting from precision.csv vs. dp_final on the test seeds
-    (3 sampling seeds, as in `main`) and on the fresh seeds."""
-    from pusht_dp.evaluate import FRESH_SEEDS
+def _best_dev_setting():
+    """The precision setting with the highest dev success in precision.csv."""
     dev = pd.read_csv(RES / "precision.csv").dropna(subset=["threshold"])
     best = dev.sort_values(["success_rate", "mean_max_reward"], ascending=False).iloc[0]
     fine = dict(action_horizon=int(best.fine_ta), sampler=best.fine_sampler, sample_steps=int(best.fine_steps))
     print("best dev setting:", float(best.threshold), fine)
+    return float(best.threshold), fine
+
+
+def _compare(rows, eps, seeds_name, seeds, sample_seed, threshold, fine):
+    """dp_final and dp_final+precision on the same seeds with the same sampling seed."""
+    base = load_policy(CK / "dp_final" / "best.pt")
+    r, e = run(base.reseed(sample_seed), seeds, model="dp_final", seed_set=seeds_name, sample_seed=sample_seed)
+    rows.append(r), eps.append(e)
+    p = _precision_policy(threshold, fine)
+    r, e = run(p.reseed(sample_seed), seeds, model="dp_final+precision", seed_set=seeds_name, sample_seed=sample_seed,
+               **_precision_tags(p, threshold, fine))
+    rows.append(r), eps.append(e)
+
+
+def exp_precision_final():
+    """Best dev setting from precision.csv vs. dp_final on the test seeds
+    (3 sampling seeds, as in `main`) and on the fresh seeds."""
+    from pusht_dp.evaluate import FRESH_SEEDS
+    threshold, fine = _best_dev_setting()
     rows, eps = [], []
     for seeds_name, seeds, sample_seeds in [("test", TEST_SEEDS, range(3)), ("fresh", FRESH_SEEDS, range(1))]:
         for s in sample_seeds:
-            base = load_policy(CK / "dp_final" / "best.pt")
-            r, e = run(base.reseed(s), seeds, model="dp_final", seed_set=seeds_name, sample_seed=s)
-            rows.append(r), eps.append(e)
-            p = _precision_policy(float(best.threshold), fine)
-            r, e = run(p.reseed(s), seeds, model="dp_final+precision", seed_set=seeds_name, sample_seed=s,
-                       **_precision_tags(p, float(best.threshold), fine))
-            rows.append(r), eps.append(e)
+            _compare(rows, eps, seeds_name, seeds, s, threshold, fine)
     save("precision_final", rows, eps)
+
+
+def exp_precision_extra():
+    """Same comparison as precision_final on 500 more layouts never used for
+    anything else, to narrow the interval on the gain. Separate output files."""
+    from pusht_dp.evaluate import EXTRA_SEEDS
+    threshold, fine = _best_dev_setting()
+    rows, eps = [], []
+    _compare(rows, eps, "extra", EXTRA_SEEDS, 0, threshold, fine)
+    save("precision_extra", rows, eps)
 
 
 def exp_history_mlp():
@@ -233,6 +254,7 @@ def copy_histories():
 EXPERIMENTS = {"histories": copy_histories, "select": exp_select, "main": exp_main, "horizon": exp_horizon, "sampler": exp_sampler, "ema": exp_ema,
                "training_length": exp_training_length, "ablations": exp_ablations,
                "precision": exp_precision, "precision_final": exp_precision_final,
+               "precision_extra": exp_precision_extra,
                "history_mlp": exp_history_mlp, "failures": exp_failures}
 
 if __name__ == "__main__":
