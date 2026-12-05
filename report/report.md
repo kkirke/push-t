@@ -1,6 +1,6 @@
 # Diffusion Policy on Push-T from keypoints
 
-EE 344 final project, draft. Brian Chen, Dash, James Baek, Kaiqi Wang, Kaylee Kirkelie
+EE 344 final project, draft. Brian Chen, Dash Riley, James Baek, Kaiqi Wang, Kaylee Kirkelie
 
 > **Status of this draft.** Sections 1, 3, 4, 5 and 6 are written and backed by numbers in the repo.
 > Places marked **TODO (name)** still need someone's input. Every number below comes from
@@ -381,7 +381,7 @@ the last few millimeters of alignment, where small errors in the action matter m
   (training length, execution horizon, EMA, sampler steps) that produced the final `dp_final` model, its
   held-out test evaluation (83%), and the re-check on 200 fresh seeds (80%).
 - **Brian Chen**: TODO
-- **Dash**: TODO
+- **Dash Riley**: TODO
 - **James Baek**: TODO
 
 ## Reproducing
