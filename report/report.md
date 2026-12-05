@@ -2,9 +2,8 @@
 
 EE 344 final project, draft. Brian Chen, Dash Riley, James Baek, Kaiqi Wang, Kaylee Kirkelie
 
-> **Status of this draft.** Sections 1, 3, 4, 5 and 6 are written and backed by numbers in the repo.
-> Places marked **TODO (name)** still need someone's input. Every number below comes from
-> `notebooks/results.ipynb`. If you change a number, change it there first.
+Code, notebook and raw results: <https://github.com/kkirke/push-t>. Every number in this report comes from
+`notebooks/results.ipynb`, which reads the files in `results/`.
 
 ## Abstract
 
@@ -251,7 +250,8 @@ policy's own, mistakes included. We have not tested this directly.
 ### 6.5 Oversampling the end of demonstrations (Kaiqi)
 
 Since most failures happen during final alignment (Section 7), we tried sampling the last 25% of every
-demonstration 3x as often during training ("late3x"). With the small model it was better at every
+demonstration 3x as often during training ("late3x"). Dash first tried this kind of late-step weighting in
+his notebook. With the small model it was better at every
 comparison we ran: 28% → 42% at 80 epochs (dev seeds), and 52% → 56% at 300 epochs (held-out seeds). However, every
 comparison used a single training seed, and the intervals are about ±10 points. We therefore cannot claim
 a reliable effect. An earlier comparison that suggested 20% → 40% used only 10 seeds (2 vs. 4 successes).
@@ -377,8 +377,6 @@ the last few millimeters of alignment, where small errors in the action matter m
 
 ## 9. Contributions
 
-> **TODO (everyone):** each person edits their own line.
-
 - **Kaiqi Wang**: merged the baseline code into one package with a shared evaluation path (PR #1). Wrote
   an independent diffusion-policy implementation with batched lockstep evaluation and tests. Ran the
   checkpoint-selection, execution-horizon, sampler-steps, late-weighting, and training-seed experiments
@@ -399,8 +397,18 @@ the last few millimeters of alignment, where small errors in the action matter m
   so the extra epochs were never used, which started the investigation in 6.1. Re-evaluated the candidate
   models on 50 fresh seeds with 95% confidence intervals, and ran the model-size comparison (6.6) and an
   execution-horizon check (Ta = 1 vs. Ta = 8 on the small model).
-- **Dash Riley**: TODO
-- **James Baek**: TODO
+- **Dash Riley**: wrote the literature review for the proposal and midterm report, set up the midterm
+  report outline, and organized the group meetings. Built an early end-to-end diffusion-policy notebook
+  in which he introduced the late-step weighting studied in 6.5 and reached about 70% success. Noticed that
+  our max rewards were already close to the paper's while success lagged, and suggested that the policy was
+  failing in the last few moves, which is the question Section 7 answers. Wrote the related work section and
+  the comparison with Chi et al. in this report.
+- **James Baek**: worked on the project proposal. Implemented a precision final phase (`src/pusht_dp/precision.py`,
+  on branch `james/precision-phase`): once the T covers enough of the goal, the policy switches to finer
+  planning (smaller Ta and/or more denoising steps), with coverage computed from the observed keypoints.
+  To support this he reworked `evaluate()` to keep a per-environment action queue, so environments in one
+  batch can plan different numbers of actions; trajectories for existing policies are unchanged. Results
+  will be in the final report.
 
 ## Reproducing
 
