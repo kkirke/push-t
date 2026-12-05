@@ -1,10 +1,9 @@
 # Diffusion Policy on Push-T from keypoints
 
-EE 344 final project, draft. Brian Chen, Dash, James Baek, Kaiqi Wang, Kaylee Kirkelie
+EE 344 final project, draft. Brian Chen, Dash Riley, James Baek, Kaiqi Wang, Kaylee Kirkelie
 
-> **Status of this draft.** Sections 1, 3, 4, 5 and 6 are written and backed by numbers in the repo.
-> Places marked **TODO (name)** still need someone's input. Every number below comes from
-> `notebooks/results.ipynb`. If you change a number, change it there first.
+Code, notebook and raw results: <https://github.com/kkirke/push-t>. Every number in this report comes from
+`notebooks/results.ipynb`, which reads the files in `results/`.
 
 ## Abstract
 
@@ -41,14 +40,17 @@ the paper's numbers and the obvious metrics did not tell us why.
 
 ## 2. Related work
 
-> **TODO (Dash):** adapt the literature review from the proposal. Suggested anchors, all cited somewhere below:
-> DDPM (Ho et al., 2020) and DDIM (Song et al., 2021) for the generative model and fast sampler;
-> the cosine noise schedule (Nichol & Dhariwal, 2021); Diffusion Policy (Chi et al., 2023), which
-> introduced action chunking with receding-horizon execution and the 1D temporal U-Net with FiLM conditioning
-> (Perez et al., 2018); Implicit Behavioral Cloning (Florence et al., 2021), which the Push-T task is adapted
-> from and which is the main earlier attempt at handling multimodal demonstrations. One or two sentences
-> each, plus where our setup differs from the paper: keypoints instead of images, a smaller compute budget,
-> and success rate reported alongside max reward.
+One of the main motivations for using diffusion models in this project is their ability to capture multimodal distributions. In the Push-T task, there are multiple actions that are valid for most given states. For example, the model may choose to approach the T from the left or right and achieve the same final position. A typical regression model would have a hard time with this because it would use MSE and average out two valid choices, resulting in a poor decision. Florence et al. (2021) addressed this problem with Implicit Behavioral Cloning, which uses energy-based models to represent multiple valid actions. The Push-T task itself comes from their work.
+
+The foundation of our model comes from Ho et al. (2020), who introduced Denoising Diffusion Probabilistic Models. During training, Gaussian noise is added to data using a predefined noise schedule, and a NN is trained to predict the added noise given the noisy data and the diffusion timestep. During inference, this process is reversed, and the model generates samples using the underlying distribution. Nichol and Dhariwal (2021) expanded on this work by introducing a cosine noise schedule, which we use in our final implementation.
+
+One limitation of DDPMs is the computational cost. Song et al. (2021) addressed this by using Denoising Diffusion Implicit Models, which allows samples to be generated using fewer denoising iterations without forcing the model to be retrained. This is very helpful in robotics, because the time required to generate an action affects the ability of the agent to respond to changes. Our final implementation uses 100 diffusion timesteps during training, but only 16 denoising steps during inference, reducing the computational cost of generating action sequences.
+
+Rather than predicting individual actions, we followed ideas from Diffusion Policy: Visuomotor Policy Learning via Action Diffusion, Chi et al. (2023). Our diffusion policy predicts sequences of actions conditioned on a history of observations. This approach allows the model to choose a direction, and provides a balance between maintaining consistent movements and responding to environment changes. Although the model predicts 16 actions at a time, it replans after every four, so each four-step burst follows a plan while the policy still reacts to what happens.
+
+Our architecture also draws from the temporal U-Net in Chi et al. (2023), which uses FiLM (Perez et al., 2018). FiLM allows conditioning information to influence intermediate network features using learned scaling and shifting operations. This allows our implementation to have the observation history and diffusion timestep both influence the generation of actions based on the current state of the agent and T-block.
+
+Chi et al. (2023) covers both image-based and state-based diffusion policies, but our project only focuses on Push-T using numerical observations. We also worked with a smaller computational budget, which led to us exploring changes in training duration, execution horizon, and sampling strategies, and their effect on the performance. We also report success rate along with mean maximum reward to better understand how often the model fully completes the task as opposed to just getting close to the goal.
 
 ## 3. Setup
 
@@ -147,8 +149,7 @@ fresh process. On 200 more seeds (300000–300199) that were never used for anyt
 result is 80%. Evaluating 50 test episodes one at a time instead of batched gives 78%. We think
 **80–83%** is the honest number to report.
 
-> **TODO (Dash/Brian):** one or two sentences comparing with the paper's Push-T keypoint numbers (which table, and
-> whether they report max reward over the last checkpoints or over the best one). Dash mentioned our rewards are close.
+In table 1 of Chi et al. (2023), the CNN-based diffusion policy using keypoint (state) observations achieved a best-checkpoint score of 0.95 and an average score of 0.91 across the last 10 checkpoints. Our final implementation achieved mean maximum reward of 0.96 and an average success rate of 82.7% on the test seeds (`dp_final`, 3 × 100 episodes). This suggests that we were able to have a comparable performance despite having a much shorter training period. However, differences in reward normalization, checkpoint selection, and evaluation methods bar us from making any direct comparisons to the paper's model.
 
 ## 6. What actually mattered
 
@@ -249,17 +250,29 @@ policy's own, mistakes included. We have not tested this directly.
 ### 6.5 Oversampling the end of demonstrations (Kaiqi)
 
 Since most failures happen during final alignment (Section 7), we tried sampling the last 25% of every
-demonstration 3x as often during training ("late3x"). With the small model it was better at every
+demonstration 3x as often during training ("late3x"). Dash first tried this kind of late-step weighting in
+his notebook. With the small model it was better at every
 comparison we ran: 28% → 42% at 80 epochs (dev seeds), and 52% → 56% at 300 epochs (held-out seeds). However, every
 comparison used a single training seed, and the intervals are about ±10 points. We therefore cannot claim
 a reliable effect. An earlier comparison that suggested 20% → 40% used only 10 seeds (2 vs. 4 successes).
 
 ### 6.6 Model size (Brian)
 
-> **TODO (Brian):** your FiLM U-Net run (16.7M params + late weighting): 58% (44–71%) on 300000–300049, no better
-> than the small model at ~3x the compute. Add a sentence on why you think it overfit, and push the result file
-> so the notebook can plot it. Note that `dp_final` is also ~16.6M and reaches 80%+, so the difference is
-> probably training settings (lr 1e-4 + cosine + Ta = 4), not size alone. Worth a line.
+Brian tested whether the small model was simply too small. He trained a larger FiLM-conditioned U-Net
+(16.7M parameters, about 60 times the 284K small U-Net) with the same late-step weighting and evaluated it on
+50 fresh seeds (300000–300049). It reached **58% (44–71%)**, exactly what the small model reached on the same
+seeds when trained for 500 epochs and run with its final EMA weights (58%). The large model cost about three
+times as much compute and gained nothing. Its validation noise-prediction loss also started rising early,
+which looked like overfitting. As 6.1 shows, though, a rising validation loss on its own does not mean
+worse rollouts, so we do not read too much into that.
+
+Size is clearly not the whole story. `dp_final` has almost the same size (16.6M) and reaches 80–83%, and in
+6.7 a 4.5M version of that U-Net trained with the same settings loses only about 4 points. What differs between
+Brian's run and `dp_final` is the training setup: learning rate 1e-4 with a cosine schedule and warmup, relative
+actions, and Ta = 4 at test time. Our conclusion is that capacity stops being the bottleneck somewhere below a
+few million parameters on keypoint observations, and that the training recipe and the execution horizon matter
+more. One caveat: with 50 episodes the intervals are about ±13 points, so this comparison can only rule out
+large effects.
 
 ### 6.7 Architecture and representation ablations (Kaylee)
 
@@ -364,8 +377,6 @@ the last few millimeters of alignment, where small errors in the action matter m
 
 ## 9. Contributions
 
-> **TODO (everyone):** each person edits their own line.
-
 - **Kaiqi Wang**: merged the baseline code into one package with a shared evaluation path (PR #1). Wrote
   an independent diffusion-policy implementation with batched lockstep evaluation and tests. Ran the
   checkpoint-selection, execution-horizon, sampler-steps, late-weighting, and training-seed experiments
@@ -378,9 +389,26 @@ the last few millimeters of alignment, where small errors in the action matter m
   DDPM/DDIM samplers, and the batched lockstep simulator evaluator. Ran the tuning experiments on dev seeds
   (training length, execution horizon, EMA, sampler steps) that produced the final `dp_final` model, its
   held-out test evaluation (83%), and the re-check on 200 fresh seeds (80%).
-- **Brian Chen**: TODO
-- **Dash**: TODO
-- **James Baek**: TODO
+- **Brian Chen**: wrote the first baselines in `pusht/`: the single-step MLP (and the observation that its
+  validation MSE bottoms out early while simulator reward keeps improving), a linear-regression baseline,
+  and the 2D toy diffusion experiments. Found and fixed the out-of-bounds action bug in simulator
+  evaluation: gym-pusht does not clip actions, so far-away targets let the pusher pass through walls.
+  Noticed that our early training script silently reloaded the lowest-validation-loss checkpoint (epoch 42),
+  so the extra epochs were never used, which started the investigation in 6.1. Re-evaluated the candidate
+  models on 50 fresh seeds with 95% confidence intervals, and ran the model-size comparison (6.6) and an
+  execution-horizon check (Ta = 1 vs. Ta = 8 on the small model).
+- **Dash Riley**: wrote the literature review for the proposal and midterm report, set up the midterm
+  report outline, and organized the group meetings. Built an early end-to-end diffusion-policy notebook
+  in which he introduced the late-step weighting studied in 6.5 and reached about 70% success. Noticed that
+  our max rewards were already close to the paper's while success lagged, and suggested that the policy was
+  failing in the last few moves, which is the question Section 7 answers. Wrote the related work section and
+  the comparison with Chi et al. in this report.
+- **James Baek**: worked on the project proposal. Implemented a precision final phase (`src/pusht_dp/precision.py`,
+  on branch `james/precision-phase`): once the T covers enough of the goal, the policy switches to finer
+  planning (smaller Ta and/or more denoising steps), with coverage computed from the observed keypoints.
+  To support this he reworked `evaluate()` to keep a per-environment action queue, so environments in one
+  batch can plan different numbers of actions; trajectories for existing policies are unchanged. Results
+  will be in the final report.
 
 ## Reproducing
 
