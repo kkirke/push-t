@@ -132,6 +132,57 @@ def exp_ablations():
     save("ablations", rows)
 
 
+PRECISION_GRID = [  # settings used once coverage >= threshold; dp_final runs Ta=4, DDIM 16 otherwise
+    dict(action_horizon=1),
+    dict(action_horizon=2),
+    dict(action_horizon=1, sampler="ddpm", sample_steps=100),
+]
+
+
+def _precision_policy(threshold, fine):
+    from pusht_dp.precision import PrecisionPolicy
+    return PrecisionPolicy(load_policy(CK / "dp_final" / "best.pt"), threshold=threshold, **fine)
+
+
+def _precision_tags(p, threshold, fine):
+    return dict(threshold=threshold, fine_ta=p.precise["action_horizon"], fine_sampler=p.precise["sampler"],
+                fine_steps=p.precise["sample_steps"])
+
+
+def exp_precision():
+    """Precision final phase (dev seeds): switch planning settings once coverage
+    passes a threshold. The first row is dp_final unchanged, for reference."""
+    rows = [run(load_policy(CK / "dp_final" / "best.pt").reseed(0), DEV_SEEDS, threshold=None)[0]]
+    for threshold in [0.80, 0.85, 0.90]:
+        for fine in PRECISION_GRID:
+            p = _precision_policy(threshold, fine)
+            row = run(p.reseed(0), DEV_SEEDS, **_precision_tags(p, threshold, fine))[0]
+            row["precise_call_frac"] = p.calls["precise"] / max(1, sum(p.calls.values()))
+            rows.append(row)
+    save("precision", rows)
+
+
+def exp_precision_final():
+    """Best dev setting from precision.csv vs. dp_final on the test seeds
+    (3 sampling seeds, as in `main`) and on the fresh seeds."""
+    from pusht_dp.evaluate import FRESH_SEEDS
+    dev = pd.read_csv(RES / "precision.csv").dropna(subset=["threshold"])
+    best = dev.sort_values(["success_rate", "mean_max_reward"], ascending=False).iloc[0]
+    fine = dict(action_horizon=int(best.fine_ta), sampler=best.fine_sampler, sample_steps=int(best.fine_steps))
+    print("best dev setting:", float(best.threshold), fine)
+    rows, eps = [], []
+    for seeds_name, seeds, sample_seeds in [("test", TEST_SEEDS, range(3)), ("fresh", FRESH_SEEDS, range(1))]:
+        for s in sample_seeds:
+            base = load_policy(CK / "dp_final" / "best.pt")
+            r, e = run(base.reseed(s), seeds, model="dp_final", seed_set=seeds_name, sample_seed=s)
+            rows.append(r), eps.append(e)
+            p = _precision_policy(float(best.threshold), fine)
+            r, e = run(p.reseed(s), seeds, model="dp_final+precision", seed_set=seeds_name, sample_seed=s,
+                       **_precision_tags(p, float(best.threshold), fine))
+            rows.append(r), eps.append(e)
+    save("precision_final", rows, eps)
+
+
 def copy_histories():
     """Mirror training curves into results/ (checkpoints/ is not committed)."""
     import shutil
@@ -140,7 +191,8 @@ def copy_histories():
 
 
 EXPERIMENTS = {"histories": copy_histories, "select": exp_select, "main": exp_main, "horizon": exp_horizon, "sampler": exp_sampler, "ema": exp_ema,
-               "training_length": exp_training_length, "ablations": exp_ablations}
+               "training_length": exp_training_length, "ablations": exp_ablations,
+               "precision": exp_precision, "precision_final": exp_precision_final}
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or EXPERIMENTS:
