@@ -42,6 +42,22 @@ the paper's numbers and the obvious metrics did not tell us why.
 ## 2. Related work
 
 > **TODO (Dash):** adapt the literature review from the proposal. Suggested anchors, all cited somewhere below:
+
+One of the main motivations for using diffusion models in this project is their ability to capture multimodal distributions. In the Push-T task, there are multiple actions that are valid for most given states. For example, the model may choose to approach the T from the left or right and achieve the same final position. A typical regression model would have a hard time with this because it would use MSE and average out two valid choices, resulting in a poor decision. Florence et al. (2021) decided to address this problem using Implicit Behavioral cloning, which uses energy-based models to represent multiple valid actions. Our work is adapted from this idea. 
+
+The foundation of our model comes from Ho et al. (2020), who introduced Denoising Diffusion Probabilistic Models. During training, Gaussian noise is added to data using a predefined noise schedule, and a NN is trained to predict the added noise given the noisy data and the diffusion timestep. During inference, this process is reversed, and the model generates samples using the underlying distribution. Nichol and Dhariwal (2021) expanded on this work by introducing a cosine noise schedule, which is a tactic that we employed in our final implementation. 
+
+One limitation of DDPMs is the computational cost. Song et al. (2021) addressed this by using Denoising Diffusion Implicit Models, which allows samples to be generated using fewer denoising iterations without forcing the model to be retrained. This is very helpful in robotics, because the time required to generate an action affects the ability of the agent to respond to changes. Our final implementation uses 100 diffusion timestamps during training, but only 16 denoising steps during inferemce, reducing the computational cost of generating action sequences.
+
+Rather than predicting individual actions, we followed ideas from Diffusion Policy: Visuomotor Policy Learning via Action Diffusion, Chi et al. (2023). Our diffusion policy predicts sequences of actions conditioned on a history of observations. This approach allows the model to choose a direction, and provides a balance between maintaining consistent movements and responding to environment changes. Although the model predicts 16 actions at a time, it rethinks after every four moves, allowing the 4 move bursts to follow a plan, but also keep that balance. 
+
+Our architecture also draws from the temporal U-Net in Chi et al. (2023), where it incorporates FiLM. FiLM allows conditioning information to influence intermediate network features using learned scaling and shifting operations. This allows our implementation to have the observation history and diffusion tilmestep both influence the generation of actions based on the current state of the agent and T-block.
+
+Chi et al. (2023) focuses on both image based and state based diffusion policies, but our project only focuses on Push-T using numerical observations. We also worked with a smaller computational budget, which led to us exploring changes in training duration, execution horizon, and sampling strategies, and their effect on the performance. We also report success rate along with mean maximum reward to better understand how often the model fully completes the task opposed to just getting close to the goal.
+
+
+
+The foundation
 > DDPM (Ho et al., 2020) and DDIM (Song et al., 2021) for the generative model and fast sampler;
 > the cosine noise schedule (Nichol & Dhariwal, 2021); Diffusion Policy (Chi et al., 2023), which
 > introduced action chunking with receding-horizon execution and the 1D temporal U-Net with FiLM conditioning
@@ -147,8 +163,10 @@ fresh process. On 200 more seeds (300000–300199) that were never used for anyt
 result is 80%. Evaluating 50 test episodes one at a time instead of batched gives 78%. We think
 **80–83%** is the honest number to report.
 
-> **TODO (Dash/Brian):** one or two sentences comparing with the paper's Push-T keypoint numbers (which table, and
-> whether they report max reward over the last checkpoints or over the best one). Dash mentioned our rewards are close.
+In table 1 of Chi et al. (2023), the CNN-based diffusion policy using keystone observations achieved a best-checkpoint score of 0.95 and an average score of 0.91 across the last 10 checkpoints. Out final implementation achieved mean maximum reward of 0.96 and an average success rate of 82.7%. This suggests that we were able to have a comparable performance despite having a much shorter training period. However, differences in reward normalization, checkpoint selection, and evaluation methods bar us from making any direct comparisons to the paper's model. 
+
+
+
 
 ## 6. What actually mattered
 
