@@ -258,10 +258,21 @@ a reliable effect. An earlier comparison that suggested 20% → 40% used only 10
 
 ### 6.6 Model size (Brian)
 
-> **TODO (Brian):** your FiLM U-Net run (16.7M params + late weighting): 58% (44–71%) on 300000–300049, no better
-> than the small model at ~3x the compute. Add a sentence on why you think it overfit, and push the result file
-> so the notebook can plot it. Note that `dp_final` is also ~16.6M and reaches 80%+, so the difference is
-> probably training settings (lr 1e-4 + cosine + Ta = 4), not size alone. Worth a line.
+Brian tested whether the small model was simply too small. He trained a larger FiLM-conditioned U-Net
+(16.7M parameters, about 60 times the 284K small U-Net) with the same late-step weighting and evaluated it on
+50 fresh seeds (300000–300049). It reached **58% (44–71%)**, exactly what the small model reached on the same
+seeds when trained for 500 epochs and run with its final EMA weights (58%). The large model cost about three
+times as much compute and gained nothing. Its validation noise-prediction loss also started rising early,
+which looked like overfitting. As 6.1 shows, though, a rising validation loss on its own does not mean
+worse rollouts, so we do not read too much into that.
+
+Size is clearly not the whole story. `dp_final` has almost the same size (16.6M) and reaches 80–83%, and in
+6.7 a 4.5M version of that U-Net trained with the same settings loses only about 4 points. What differs between
+Brian's run and `dp_final` is the training setup: learning rate 1e-4 with a cosine schedule and warmup, relative
+actions, and Ta = 4 at test time. Our conclusion is that capacity stops being the bottleneck somewhere below a
+few million parameters on keypoint observations, and that the training recipe and the execution horizon matter
+more. One caveat: with 50 episodes the intervals are about ±13 points, so this comparison can only rule out
+large effects.
 
 ### 6.7 Architecture and representation ablations (Kaylee)
 
@@ -380,7 +391,14 @@ the last few millimeters of alignment, where small errors in the action matter m
   DDPM/DDIM samplers, and the batched lockstep simulator evaluator. Ran the tuning experiments on dev seeds
   (training length, execution horizon, EMA, sampler steps) that produced the final `dp_final` model, its
   held-out test evaluation (83%), and the re-check on 200 fresh seeds (80%).
-- **Brian Chen**: TODO
+- **Brian Chen**: wrote the first baselines in `pusht/`: the single-step MLP (and the observation that its
+  validation MSE bottoms out early while simulator reward keeps improving), a linear-regression baseline,
+  and the 2D toy diffusion experiments. Found and fixed the out-of-bounds action bug in simulator
+  evaluation: gym-pusht does not clip actions, so far-away targets let the pusher pass through walls.
+  Noticed that our early training script silently reloaded the lowest-validation-loss checkpoint (epoch 42),
+  so the extra epochs were never used, which started the investigation in 6.1. Re-evaluated the candidate
+  models on 50 fresh seeds with 95% confidence intervals, and ran the model-size comparison (6.6) and an
+  execution-horizon check (Ta = 1 vs. Ta = 8 on the small model).
 - **Dash Riley**: TODO
 - **James Baek**: TODO
 
