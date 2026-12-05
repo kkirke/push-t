@@ -211,30 +211,40 @@ We have not confirmed this.
 
 EMA weights versus raw weights made no measurable difference for `dp` (51% vs. 54% on 200 dev episodes).
 
-### 6.4 More observation history hurts the MLP (Kaiqi)
+### 6.4 More observation history fits better but does not play better (Kaiqi)
 
 A natural first idea for helping the MLP is to give it more context. We fed the single-step MLP the last
-1, 2, or 4 observations. As a control, we also gave it the current observation repeated 4 times. That
-control has exactly the same network size as the 4-frame model but contains no additional information.
+1, 2, or 4 observations, and in every case it still predicted only the current action. As a control, we
+also gave it the current observation repeated 4 times. That control has exactly the same network size as
+the 4-frame model but contains no additional information. Each variant was trained with 3 seeds and
+evaluated on the 200 dev seeds (`mlp_h2`, `mlp_h4`, `mlp_repeat4` presets;
+`run_experiments.py history_mlp`).
 
 ![history MLP](figures/history_mlp.png)
 
-| Input | Validation MSE | Mean max reward (3 training seeds) | Success |
+| Input | Validation MSE | Mean max reward (range over 3 training seeds) | Success |
 | --- | ---: | ---: | ---: |
-| current observation | 0.029 | 0.38 (0.35–0.41) | 3% |
-| last 2 observations | 0.008 | 0.22 (0.19–0.24) | 0% |
-| last 4 observations | 0.009 | 0.17 (0.15–0.21) | 0% |
-| current observation ×4 (control) | 0.030 | 0.46 (0.42–0.50) | 6% |
+| current observation | 0.0046 | 0.48 (0.45–0.50) | 5.8% |
+| last 2 observations | 0.0010 | 0.37 (0.36–0.39) | 1.7% |
+| last 4 observations | 0.0010 | 0.50 (0.49–0.50) | 5.2% |
+| current observation ×4 (control) | 0.0044 | 0.50 (0.47–0.55) | 6.5% |
 
-History cut validation error by almost 4x, but it also cut simulator reward roughly in half, and this
-happened for all three training seeds. The 4-frame model also lost to the same-size control for every
-seed, so the problem is not simply the larger input layer. Our reading is that with history the MLP
-learns to extrapolate the demonstrator's recent motion. On held-out demonstrations this is almost
-always right, which explains the low MSE. In closed loop, though, it lets the policy's own small errors
-continue as momentum. The policy also spends a little more time stalled, moving less than 1 pixel on 64–66% of
-steps versus 61% for the single-frame model, though that difference is small. We have not tested the momentum
-explanation directly. This is the same mismatch as in Section 6.1, in a model simple enough to
-see it clearly. It also suggests why the diffusion policy uses only a short history (To = 2).
+History made the MLP fit the demonstrations much better: validation error fell by more than 4x with
+either 2 or 4 frames. That better fit did not carry over to the simulator. Two frames made the policy
+worse for every training seed (0.37 vs. 0.48 mean max reward). Four frames came out level with the
+single frame and with the same-size control. The repeated-frame control scores the same as the single
+frame, so the extra input width by itself does not matter.
+
+An earlier version of this experiment, in the `pusht/` code from PR #1 (z-score inputs, Adam without a
+learning-rate schedule, 50 seeds), found the same 4x drop in validation error. There, history hurt for
+both 2 and 4 frames (0.38 → 0.22 and 0.17). The 4-frame result therefore depends on training details,
+but the overall conclusion holds in both pipelines: lower validation error does not mean a better
+policy. This is the same mismatch as in Section 6.1, shown in a model simple enough to check with three
+training seeds in a few minutes.
+
+One plausible reading is that with history the MLP learns to continue the demonstrator's recent motion.
+That is almost always right on held-out demonstrations, but in closed loop the "recent motion" is the
+policy's own, mistakes included. We have not tested this directly.
 
 ### 6.5 Oversampling the end of demonstrations (Kaiqi)
 
@@ -251,31 +261,88 @@ a reliable effect. An earlier comparison that suggested 20% → 40% used only 10
 > so the notebook can plot it. Note that `dp_final` is also ~16.6M and reaches 80%+, so the difference is
 > probably training settings (lr 1e-4 + cosine + Ta = 4), not size alone. Worth a line.
 
+### 6.7 Architecture and representation ablations (Kaylee)
+
+Each model changes one design choice relative to `dp_250`: the main U-Net (16.6M parameters, 2 observation
+frames, actions relative to the pusher) trained for 250 epochs on the 90% training split, run with Ta = 4 and 16
+DDIM steps. Every model uses its final epoch-250 EMA weights and is evaluated on the 200 dev seeds, with one
+training seed each.
+
+![ablations](figures/ablations.png)
+
+| Change from `dp_250` | Params | Final val loss | Mean max reward | Success (95% CI) |
+| --- | ---: | ---: | ---: | ---: |
+| none (reference) | 16.6M | 0.047 | 0.94 | 72% (65–78%) |
+| 1 observation frame instead of 2 | 16.4M | 0.050 | 0.95 | 70% (63–76%) |
+| small U-Net (channels 64/128/256 instead of 128/256/512) | 4.5M | 0.035 | 0.93 | 68% (61–74%) |
+| absolute actions instead of relative | 16.6M | 0.074\* | 0.93 | 67% (60–73%) |
+
+\* Not comparable: absolute actions are normalized over the whole 512-pixel workspace, so the noise-prediction
+loss is measured in a different space.
+
+None of these changes moves success by more than the noise. All four intervals overlap heavily, and the
+training-seed spread reported in Section 8 (up to 10 points for the small model) is as large as these
+differences. Three points are still useful:
+
+- **The second observation frame is not what makes the policy work.** With keypoints, one frame already shows
+  where the block is. Velocity information from a second frame adds at most a few points. This matches the MLP
+  result in 6.4, where history did not help either.
+- **Relative actions are the most helpful of the three choices, but not by a significant margin.** Switching to
+  absolute pixel targets costs ~5 points (72% → 67%) and is the lowest of the four. Relative actions shrink the
+  action range from the whole workspace to a few tens of pixels around the pusher, so the same normalized
+  error means a smaller error in pixels. That should matter most in the final alignment, where failures
+  happen. One training seed cannot confirm it.
+- **A 3.6× smaller U-Net loses only ~4 points**, even though it has the *lowest* validation loss of the comparable models.
+  This is the same pattern as 6.1: validation loss does not rank policies. It also supports the note in 6.6
+  that training settings, not size, explain the gap between the small and large models.
+
+`dp_250` (72%) is also 11 points below `dp_final` (83% on test, 83% at its selected epoch on dev). The only
+differences are the extra 10% of demonstrations and picking the checkpoint by dev-seed success instead of
+taking the last epoch. In `dp_final`'s own selection curve, the last epoch scored 72% and the selected epoch
+175 scored 83%. So checkpoint selection, not the extra data, accounts for most of that gap.
+
 ## 7. How the policy fails
 
-Kaiqi's near-miss analysis (`python -m pusht.near_miss`, PR #1) sorts each episode by the best coverage
-it ever reaches. Episodes are labeled success (> 95%), near miss (85–95%), partial (50–85%), or far
-(< 50%).
+We sort each episode by the best coverage it ever reaches: success (> 95%), near miss (85–95%),
+partial (50–85%), or far (< 50%). For a failed episode, peak coverage is exactly 0.95 × its max reward,
+so we can bucket all of the test episodes from Section 5 without re-running anything
+(`src/pusht_dp/failures.py`).
 
 ![failure buckets](figures/failure_buckets.png)
 
-For the small model, almost all failures are near misses. Training longer mostly turns near misses
-into successes and does not change the number of "far" episodes, which stays at 2–4 out of 50. The
-same holds for the main pipeline: of the 52 failed `dp_final` test episodes, 71% still reached more
-than 85% coverage.
+| Policy | Success | Near miss | Partial | Far | Near misses as a share of failures |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MLP (MSE) | 2% | 29% | 20% | 49% | 30% |
+| MLP + chunking (MSE) | 13% | 34% | 15% | 38% | 39% |
+| Diffusion, paper defaults | 50% | 41% | 2% | 7% | 83% |
+| Diffusion, tuned | 83% | 12% | 1% | 4% | 71% |
 
-![near-miss traces](figures/near_miss_traces.png)
+The two kinds of model fail in different ways. The regression baselines often never get close: about
+half of the MLP's episodes end below 50% coverage. The diffusion policies almost always get the T most of
+the way in, and their failures are mostly near misses. Tuning (`dp` → `dp_final`) mainly turned near
+misses into successes (41% → 12% of episodes); the "far" rate barely moved. The small U-Net from PR #1
+behaves the same way on its own dev seeds: training longer cut near misses from 22 to 10–13 out of 50,
+while "far" stayed at 2–4.
 
-The coverage traces show what goes wrong. A typical near miss reaches about 90% coverage well before
-the time limit, then spends the rest of the episode making small corrections between 75% and 94%
-without crossing 95%. Sometimes one of these corrections pushes the block out of the target
-altogether. About a third of failures are still improving in their last 30 steps, so some are
-simply slow. Successful episodes take a median of about 185–200 of their 300 steps, which does not
-leave much slack.
+To see *how* near misses happen, we need coverage over time. `evaluate()` records it, and
+`run_experiments.py failures` re-ran `dp_final` on the test seeds (3 sampling seeds × 100 episodes) to collect
+the traces. It reproduces the headline exactly: 248 of 300 episodes succeed (83%). Of the 52 failures, 37 are
+near misses, 4 partial and 11 far.
+
+![dp_final failure traces](figures/dp_final_failure_traces.png)
+
+The coverage traces show what goes wrong. A typical near miss reaches 85–94% coverage, often by step
+100–150, then spends the rest of the episode making small corrections in that band without crossing 95%.
+Failed episodes reach their best coverage at a median of step 198. Only 8 of the 52 failures are still
+improving in their last 30 steps, so running out of time is not the main problem: most are stuck, not slow.
+In 7 failures a correction pushes the block back out, losing more than 0.2 coverage after the peak. The 11
+"far" episodes mostly plateau early at low coverage, which suggests the policy found no plan that makes
+progress from those starts. Successful episodes take a median of 175 of their 300 steps. The small U-Net
+from PR #1 looks the same, except that about a third of its failures are still improving at the end
+(its plot: `figures/near_miss_traces.png`).
 
 So the hard part is not finding the right pushing strategy, which diffusion already handles. It is
-the last few millimeters of alignment, where a 2-pixel error in the action matters and where the
-demonstrations themselves are most varied.
+the last few millimeters of alignment, where small errors in the action matter most.
 
 ## 8. Limitations and next steps
 
@@ -283,9 +350,10 @@ demonstrations themselves are most varied.
   compares single training runs. Training seed alone moved the small model between 56% and 60% on
   held-out seeds and between 64% and 74% on the 50-seed set, which is as large as some of the effects
   we report.
-- **Ablations that have not run yet.** `dp_absolute` (absolute instead of relative actions), `dp_obs1`
-  (no history), and `dp_small` are configured but not yet evaluated. **TODO (Kaylee):** fill in if they
-  finish before the final report.
+- **Ablations are single runs on dev seeds.** The Section 6.7 ablations (1 observation frame, small U-Net,
+  absolute actions) each use one training seed and the final-epoch weights. None differs from the reference
+  by more than its confidence interval. Separating effects of a few points would need several training
+  seeds per setting.
 - **Keypoints, not images.** Keypoint observations remove the perception problem, so our numbers are not
   comparable to the paper's image-based results.
 - **Next experiments,** in order of expected value: (1) a precision-focused final phase, such as more
@@ -302,8 +370,14 @@ demonstrations themselves are most varied.
   an independent diffusion-policy implementation with batched lockstep evaluation and tests. Ran the
   checkpoint-selection, execution-horizon, sampler-steps, late-weighting, and training-seed experiments
   on separate dev and held-out seed sets. Ran the observation-history MLP ablation with a same-size
-  control, and wrote the near-miss failure analysis. Wrote the results notebook and this report draft.
-- **Kaylee Kirkelie**: TODO
+  control, and wrote the near-miss failure analysis. Ported both into `src/pusht_dp` (presets, `failures.py`,
+  per-step coverage in `evaluate()`, tests). Wrote the results notebook and this report draft.
+- **Kaylee Kirkelie**: set up the project scaffolding (uv environment, dataset loading, observation/action
+  windowing, normalization, tests) and the 2D two-cluster toy comparing DDPM with MSE regression. Built the
+  main pipeline in `src/pusht_dp/`: the FiLM-conditioned 1D U-Net with relative actions, cosine-schedule
+  DDPM/DDIM samplers, and the batched lockstep simulator evaluator. Ran the tuning experiments on dev seeds
+  (training length, execution horizon, EMA, sampler steps) that produced the final `dp_final` model, its
+  held-out test evaluation (83%), and the re-check on 200 fresh seeds (80%).
 - **Brian Chen**: TODO
 - **Dash**: TODO
 - **James Baek**: TODO
@@ -315,10 +389,19 @@ uv sync
 uv run jupyter nbconvert --to notebook --execute notebooks/results.ipynb   # all tables and figures, ~10 s
 ```
 
-Training and evaluation commands for the main pipeline are in the top-level `README.md`. Kaiqi's side
-experiments (`results/kaiqi/`) come from the `pusht/` package in PR #1:
-`python -m pusht.diffusion_policy train|eval`, `python -m pusht.history_mlp --repeat-control`, and
-`python -m pusht.near_miss`.
+Training and evaluation commands for the main pipeline are in the top-level `README.md`. The
+observation-history ablation and the failure analysis are part of it:
+
+```sh
+for p in mlp_single mlp_h2 mlp_h4 mlp_repeat4; do
+  uv run python scripts/train.py $p
+  for s in 1 2; do uv run python scripts/train.py $p --seed $s --name ${p}_s$s; done
+done
+uv run python scripts/run_experiments.py history_mlp failures
+```
+
+The small-U-Net results in `results/kaiqi/` come from Kaiqi's earlier `pusht/` code (PR #1, commit `750eb65`):
+`python -m pusht.diffusion_policy train|eval` and `python -m pusht.near_miss`.
 
 ## References
 

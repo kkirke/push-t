@@ -19,6 +19,16 @@ PRESETS = {
                      relative_actions=False, extra={"mlp_depth": 0}, lr=1e-3, epochs=100, use_ema=False),
     "mlp_single": Config(name="mlp_single", kind="mlp", obs_horizon=1, pred_horizon=1, action_horizon=1,
                          relative_actions=False, lr=1e-3, epochs=100, use_ema=False),
+    # Observation-history ablation for the single-step MLP (Kaiqi): same target
+    # (the current action), 1 / 2 / 4 observed frames, plus a same-size control
+    # that repeats the current frame 4 times. Train seeds 0-2 with --seed/--name.
+    "mlp_h2": Config(name="mlp_h2", kind="mlp", obs_horizon=2, pred_horizon=2, action_horizon=1,
+                     relative_actions=False, lr=1e-3, epochs=100, use_ema=False, extra={"current_only": True}),
+    "mlp_h4": Config(name="mlp_h4", kind="mlp", obs_horizon=4, pred_horizon=4, action_horizon=1,
+                     relative_actions=False, lr=1e-3, epochs=100, use_ema=False, extra={"current_only": True}),
+    "mlp_repeat4": Config(name="mlp_repeat4", kind="mlp", obs_horizon=4, pred_horizon=4, action_horizon=1,
+                          relative_actions=False, lr=1e-3, epochs=100, use_ema=False,
+                          extra={"current_only": True, "repeat_current": True}),
     "mlp_chunk": Config(name="mlp_chunk", kind="mlp", lr=1e-3, epochs=300, use_ema=False),
     # First diffusion run: paper defaults, 500 epochs, intermediate checkpoints
     # for the "training length vs success" curve. It showed that success peaks

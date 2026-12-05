@@ -61,13 +61,13 @@ def _obs(raw) -> np.ndarray:
 def evaluate(policy: Policy, seeds=DEV_SEEDS, record: bool = False, progress: bool = False) -> dict:
     """Evaluate `policy` on every seed in parallel.
 
-    Returns per-episode arrays (max_reward, success, steps, path) plus the
+    Returns per-episode arrays (max_reward, success, steps, path, coverage) plus the
     means. If record=True, also returns rendered frames for every episode
     (memory heavy: use with a handful of seeds)."""
     seeds = list(seeds)
     n = len(seeds)
     envs = [make_env(render=record) for _ in range(n)]
-    hist, paths, frames = [], [], [[] for _ in range(n)]
+    hist, paths, frames, coverage = [], [], [[] for _ in range(n)], [[] for _ in range(n)]
     for i, (env, s) in enumerate(zip(envs, seeds)):
         o = _obs(env.reset(seed=s)[0])
         hist.append(deque([o] * policy.obs_horizon, maxlen=policy.obs_horizon))
@@ -103,6 +103,7 @@ def evaluate(policy: Policy, seeds=DEV_SEEDS, record: bool = False, progress: bo
             o = _obs(raw)
             hist[i].append(o)
             paths[i].append(o[:2])
+            coverage[i].append(float(info["coverage"]))
             max_reward[i] = max(max_reward[i], float(reward))
             success[i] |= bool(info["is_success"])
             steps[i] += 1
@@ -122,6 +123,7 @@ def evaluate(policy: Policy, seeds=DEV_SEEDS, record: bool = False, progress: bo
         "success": success,
         "steps": steps,
         "paths": [np.array(p) for p in paths],
+        "coverage": [np.array(c) for c in coverage],  # per-step goal coverage, for failure analysis
         "mean_max_reward": float(max_reward.mean()),
         "success_rate": float(success.mean()),
     }
