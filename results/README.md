@@ -33,9 +33,8 @@ A conservative summary is **80–83% success**.
 | `sampler.csv` | DDIM 2–100 steps and DDPM 100 steps | `dp`; dev, **50** episodes (200000–200049). Latency column is inflated: measured while another training job shared the GPU |
 | `history_*.json` | per-epoch train / validation loss (`dp_final` has no validation split) | — |
 | `history_mlp.csv` | observation-history ablation: MLP with 1 / 2 / 4 frames + repeated-frame control, 3 training seeds each | dev, 200 episodes |
-| `failures*.csv`, `failures_traces.json` | failure buckets and coverage traces of `dp_final` (written by `run_experiments.py failures`, not yet run) | test, 3 x 100 episodes |
+| `failures*.csv`, `failures_traces.json` | failure buckets and coverage traces of `dp_final` (248/300 success, 37 near miss, 4 partial, 11 far) | test, 3 x 100 episodes |
+| `ablations.csv` | one change at a time vs. `dp_250` (250 epochs, Ta=4): 1 obs frame, small U-Net, absolute actions; final-epoch EMA weights, 1 training seed each | dev, 200 episodes |
 | `kaiqi/` | summaries from the earlier `pusht/` code in PR #1 (small U-Net, first history-MLP run, near-miss stats) | 300000–300099, 400000–400099 |
 
-Not yet run: the architecture ablations (`dp_absolute`, `dp_obs1`, `dp_small`); `dp_250` (reference) is
-trained but not evaluated. `scripts/run_experiments.py sampler` now targets `dp_final`; rerun it on an idle
-GPU to refresh `sampler.csv`.
+`scripts/run_experiments.py sampler` now targets `dp_final`; rerun it on an idle GPU to refresh `sampler.csv`.

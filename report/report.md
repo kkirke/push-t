@@ -261,6 +261,46 @@ a reliable effect. An earlier comparison that suggested 20% → 40% used only 10
 > so the notebook can plot it. Note that `dp_final` is also ~16.6M and reaches 80%+, so the difference is
 > probably training settings (lr 1e-4 + cosine + Ta = 4), not size alone. Worth a line.
 
+### 6.7 Architecture and representation ablations (Kaylee)
+
+Each model changes one design choice relative to `dp_250`: the main U-Net (16.6M parameters, 2 observation
+frames, actions relative to the pusher) trained for 250 epochs on the 90% training split, run with Ta = 4 and 16
+DDIM steps. Every model uses its final epoch-250 EMA weights and is evaluated on the 200 dev seeds, with one
+training seed each.
+
+![ablations](figures/ablations.png)
+
+| Change from `dp_250` | Params | Final val loss | Mean max reward | Success (95% CI) |
+| --- | ---: | ---: | ---: | ---: |
+| none (reference) | 16.6M | 0.047 | 0.94 | 72% (65–78%) |
+| 1 observation frame instead of 2 | 16.4M | 0.050 | 0.95 | 70% (63–76%) |
+| small U-Net (channels 64/128/256 instead of 128/256/512) | 4.5M | 0.035 | 0.93 | 68% (61–74%) |
+| absolute actions instead of relative | 16.6M | 0.074\* | 0.93 | 67% (60–73%) |
+
+\* Not comparable: absolute actions are normalized over the whole 512-pixel workspace, so the noise-prediction
+loss is measured in a different space.
+
+None of these changes moves success by more than the noise. All four intervals overlap heavily, and the
+training-seed spread reported in Section 8 (up to 10 points for the small model) is as large as these
+differences. Three points are still useful:
+
+- **The second observation frame is not what makes the policy work.** With keypoints, one frame already shows
+  where the block is. Velocity information from a second frame adds at most a few points. This matches the MLP
+  result in 6.4, where history did not help either.
+- **Relative actions are the most helpful of the three choices, but not by a significant margin.** Switching to
+  absolute pixel targets costs ~5 points (72% → 67%) and is the lowest of the four. Relative actions shrink the
+  action range from the whole workspace to a few tens of pixels around the pusher, so the same normalized
+  error means a smaller error in pixels. That should matter most in the final alignment, where failures
+  happen. One training seed cannot confirm it.
+- **A 3.6× smaller U-Net loses only ~4 points**, even though it has the *lowest* validation loss of the comparable models.
+  This is the same pattern as 6.1: validation loss does not rank policies. It also supports the note in 6.6
+  that training settings, not size, explain the gap between the small and large models.
+
+`dp_250` (72%) is also 11 points below `dp_final` (83% on test, 83% at its selected epoch on dev). The only
+differences are the extra 10% of demonstrations and picking the checkpoint by dev-seed success instead of
+taking the last epoch. In `dp_final`'s own selection curve, the last epoch scored 72% and the selected epoch
+175 scored 83%. So checkpoint selection, not the extra data, accounts for most of that gap.
+
 ## 7. How the policy fails
 
 We sort each episode by the best coverage it ever reaches: success (> 95%), near miss (85–95%),
@@ -284,19 +324,22 @@ misses into successes (41% → 12% of episodes); the "far" rate barely moved. Th
 behaves the same way on its own dev seeds: training longer cut near misses from 22 to 10–13 out of 50,
 while "far" stayed at 2–4.
 
-To see *how* near misses happen, we need coverage over time. `evaluate()` now records it, and
-`run_experiments.py failures` writes the traces for `dp_final`.
-**TODO (Kaylee):** that needs `checkpoints/dp_final/best.pt`, so it only runs on your machine (~1 min).
-The traces below are from the small U-Net:
+To see *how* near misses happen, we need coverage over time. `evaluate()` records it, and
+`run_experiments.py failures` re-ran `dp_final` on the test seeds (3 sampling seeds × 100 episodes) to collect
+the traces. It reproduces the headline exactly: 248 of 300 episodes succeed (83%). Of the 52 failures, 37 are
+near misses, 4 partial and 11 far.
 
-![near-miss traces](figures/near_miss_traces.png)
+![dp_final failure traces](figures/dp_final_failure_traces.png)
 
-The coverage traces show what goes wrong. A typical near miss reaches about 90% coverage well before
-the time limit, then spends the rest of the episode making small corrections between 75% and 94%
-without crossing 95%. Sometimes one of these corrections pushes the block out of the target
-altogether. About a third of failures are still improving in their last 30 steps, so some are
-simply slow. Successful episodes take a median of about 185–200 of their 300 steps (175 for `dp_final`),
-which does not leave much slack.
+The coverage traces show what goes wrong. A typical near miss reaches 85–94% coverage, often by step
+100–150, then spends the rest of the episode making small corrections in that band without crossing 95%.
+Failed episodes reach their best coverage at a median of step 198. Only 8 of the 52 failures are still
+improving in their last 30 steps, so running out of time is not the main problem: most are stuck, not slow.
+In 7 failures a correction pushes the block back out, losing more than 0.2 coverage after the peak. The 11
+"far" episodes mostly plateau early at low coverage, which suggests the policy found no plan that makes
+progress from those starts. Successful episodes take a median of 175 of their 300 steps. The small U-Net
+from PR #1 looks the same, except that about a third of its failures are still improving at the end
+(its plot: `figures/near_miss_traces.png`).
 
 So the hard part is not finding the right pushing strategy, which diffusion already handles. It is
 the last few millimeters of alignment, where small errors in the action matter most.
@@ -307,9 +350,10 @@ the last few millimeters of alignment, where small errors in the action matter m
   compares single training runs. Training seed alone moved the small model between 56% and 60% on
   held-out seeds and between 64% and 74% on the 50-seed set, which is as large as some of the effects
   we report.
-- **Ablations that have not run yet.** `dp_absolute` (absolute instead of relative actions), `dp_obs1`
-  (no history), and `dp_small` are configured but not yet evaluated. **TODO (Kaylee):** fill in if they
-  finish before the final report.
+- **Ablations are single runs on dev seeds.** The Section 6.7 ablations (1 observation frame, small U-Net,
+  absolute actions) each use one training seed and the final-epoch weights. None differs from the reference
+  by more than its confidence interval. Separating effects of a few points would need several training
+  seeds per setting.
 - **Keypoints, not images.** Keypoint observations remove the perception problem, so our numbers are not
   comparable to the paper's image-based results.
 - **Next experiments,** in order of expected value: (1) a precision-focused final phase, such as more
@@ -328,7 +372,12 @@ the last few millimeters of alignment, where small errors in the action matter m
   on separate dev and held-out seed sets. Ran the observation-history MLP ablation with a same-size
   control, and wrote the near-miss failure analysis. Ported both into `src/pusht_dp` (presets, `failures.py`,
   per-step coverage in `evaluate()`, tests). Wrote the results notebook and this report draft.
-- **Kaylee Kirkelie**: TODO
+- **Kaylee Kirkelie**: set up the project scaffolding (uv environment, dataset loading, observation/action
+  windowing, normalization, tests) and the 2D two-cluster toy comparing DDPM with MSE regression. Built the
+  main pipeline in `src/pusht_dp/`: the FiLM-conditioned 1D U-Net with relative actions, cosine-schedule
+  DDPM/DDIM samplers, and the batched lockstep simulator evaluator. Ran the tuning experiments on dev seeds
+  (training length, execution horizon, EMA, sampler steps) that produced the final `dp_final` model, its
+  held-out test evaluation (83%), and the re-check on 200 fresh seeds (80%).
 - **Brian Chen**: TODO
 - **Dash**: TODO
 - **James Baek**: TODO
