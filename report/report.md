@@ -7,8 +7,9 @@ Code, notebook and raw results: <https://github.com/kkirke/push-t>. Every number
 
 ## Abstract
 
-We train a diffusion policy (Chi et al., 2023) to solve Push-T from low-dimensional keypoint
-observations. We compare it with regression baselines trained on the same 206 human demonstrations.
+We train a diffusion policy (Chi et al., 2023) to solve Push-T, an object manipulation task from robotics, using
+low-dimensional keypoint observations. The keypoints are a handcrafted state representation read
+directly from the simulator, so the policy does not have to learn perception from images. We compare it with regression baselines trained on the same 206 human demonstrations.
 On 100 held-out test episodes, our tuned diffusion policy reaches **83% success** and **0.96 mean max
 reward**. The best MSE baseline, an MLP that also predicts action chunks, reaches 13%. On another 200
 unseen seeds the tuned policy reaches 80%. Our main findings come from the tuning process:
@@ -16,14 +17,16 @@ unseen seeds the tuned policy reaches 80%. Our main findings come from the tunin
 1. Validation loss is a poor signal for choosing a checkpoint. It bottoms out around epoch 40–50,
    while simulator success keeps rising until roughly epoch 175–200. Three of us found this
    independently, in two separate codebases.
-2. The number of actions executed before replanning matters, and the best value depends on the
-   model and sampler.
+2. Success follows an inverted U in the number of actions executed before replanning. For our main
+   model it rises from 49% when replanning every step to 61% at 4 steps, then falls back to about
+   50%. Mean max reward keeps improving up to 8 steps, so long commitments get the block close but
+   lose the final alignment.
 3. The remaining failures are mostly near misses. The policy gets the T almost into place and then
    cannot finish the last few percent of alignment.
 
 ## 1. Introduction
 
-Push-T is a 2D manipulation task. A circular pusher has to slide a T-shaped block until it covers
+Push-T is a 2D object manipulation task from robotics (Florence et al., 2021). A circular pusher has to slide a T-shaped block until it covers
 a fixed T-shaped target. The task looks simple, but the demonstrations are multimodal: when the
 block needs to rotate, a human might push on either side of it, and both choices are fine. A policy
 trained with mean squared error learns the average of these choices, which is often an action
@@ -46,7 +49,7 @@ The foundation of our model comes from Ho et al. (2020), who introduced Denoisin
 
 One limitation of DDPMs is the computational cost. Song et al. (2021) addressed this by using Denoising Diffusion Implicit Models, which allows samples to be generated using fewer denoising iterations without forcing the model to be retrained. This is very helpful in robotics, because the time required to generate an action affects the ability of the agent to respond to changes. Our final implementation uses 100 diffusion timesteps during training, but only 16 denoising steps during inference, reducing the computational cost of generating action sequences.
 
-Rather than predicting individual actions, we followed ideas from Diffusion Policy: Visuomotor Policy Learning via Action Diffusion, Chi et al. (2023). Our diffusion policy predicts sequences of actions conditioned on a history of observations. This approach allows the model to choose a direction, and provides a balance between maintaining consistent movements and responding to environment changes. Although the model predicts 16 actions at a time, it replans after every four, so each four-step burst follows a plan while the policy still reacts to what happens.
+Rather than predicting individual actions, we followed ideas from Diffusion Policy: Visuomotor Policy Learning via Action Diffusion, Chi et al. (2023). Our diffusion policy predicts sequences of actions conditioned on a history of observations. This approach allows the model to choose a direction, and provides a balance between maintaining consistent movements and responding to environment changes. Although the model predicts 16 actions at a time, it replans after every four, so each four-step burst follows a plan while the policy still reacts to what happens. This is the receding-horizon idea from model predictive control (MPC): plan over a long horizon, execute only the first few actions, then replan from the state that actually results.
 
 Our architecture also draws from the temporal U-Net in Chi et al. (2023), which uses FiLM (Perez et al., 2018). FiLM allows conditioning information to influence intermediate network features using learned scaling and shifting operations. This allows our implementation to have the observation history and diffusion timestep both influence the generation of actions based on the current state of the agent and T-block.
 
@@ -56,7 +59,9 @@ Chi et al. (2023) covers both image-based and state-based diffusion policies, bu
 
 **Data.** We use `lerobot/pusht_keypoints`, which has 206 human demonstrations and 25,650 frames at
 10 Hz. An observation has 18 numbers: the pusher's (x, y) position and the (x, y) positions of 8
-keypoints on the T block. An action is the (x, y) target that the pusher is driven toward. When we
+keypoints on the T block. These keypoints are a handcrafted feature: the simulator reports them
+exactly, so our setting removes the perception problem that the image-based version of the task
+has. An action is the (x, y) target that the pusher is driven toward. When we
 need a validation set, we split by episode rather than by frame, so that frames from the same
 demonstration never appear on both sides of the split.
 
@@ -160,7 +165,7 @@ lowest validation loss. Brian noticed that this checkpoint was always around epo
 for 80, 200, or 500 epochs had returned essentially the same model. Once we stopped doing that, all three of us
 saw the same pattern in separate runs:
 
-![validation loss vs success](figures/val_loss_vs_success.png)
+![Left: validation loss (grey) and dev success (blue) of the 16.6M U-Net over 500 epochs; the dotted line marks the lowest validation loss (epoch 41). Right: held-out success of three checkpoints of the 284K U-Net plotted against their validation loss, with 95% intervals. In both panels, lower validation loss does not mean higher success.](figures/val_loss_vs_success.png)
 
 On the left, for the 16.6M model, validation loss is lowest at epoch 41 and then rises steadily.
 Over the same period, dev success climbs from 34% at epoch 50 to 69% at epoch 200, then slowly
@@ -169,13 +174,28 @@ on held-out seeds, while the final EMA weights after 300 epochs get 56%, even th
 loss is about 25% higher. Brian's runs on seeds 300000–300049 agree: the best-validation checkpoint
 got 42%, and the final EMA weights after 500 epochs got 58%.
 
-We think this happens because validation loss measures something different from what we care about.
-The validation loss is the average noise-prediction error over all diffusion steps and all frames of
-held-out demonstrations. A model can keep getting sharper at the few low-noise steps and the few
-precise frames that decide whether the T actually lands, while getting slightly worse on average.
-Validation loss also never sees the policy's own mistakes, because it is computed on human states,
-not on the states the policy drives itself into. The same mismatch shows up for the MLP (Section 6.4),
-where lower validation error came with worse simulator reward.
+Why is validation loss such a poor proxy here? One explanation is that success is a threshold event
+(coverage above 95%) while the loss is continuous. That cannot be the whole story, though. In logistic
+regression, accuracy is also a threshold on a continuous score, and validation loss still tracks it well.
+We think the main difference is that our policy runs in **closed loop**:
+
+- **The policy chooses its own test inputs.** In supervised learning, test inputs come from the same
+  distribution as validation inputs, and a prediction does not change the next input. Here every action
+  moves the block, and the next observation depends on it. Small errors push the policy into states the
+  demonstrations never visit, and errors there compound (the covariate-shift problem of behavior
+  cloning, Ross et al., 2011). Validation loss is computed only on human states, so it never measures
+  how the policy behaves in the states it actually ends up in.
+- **The loss averages over things that matter unequally.** It is the mean noise-prediction error over
+  all 100 noise levels and all frames. With 16 DDIM steps the policy uses only a few noise levels, and
+  only a few frames, during the final alignment, decide whether coverage crosses 95%. Getting slightly
+  better on those can flip episodes to success while the average gets slightly worse.
+- **Fitting the demonstrations closely may help sampling.** Rising validation loss usually means the
+  model is overfitting. For a generative policy, a denoiser that fits the training actions more tightly
+  can produce samples that commit to one demonstrated way of pushing instead of blending several. We
+  have not tested this third explanation directly.
+
+The same mismatch shows up for the MLP (Section 6.4), where lower validation error came with worse
+simulator reward, which suggests the first explanation applies to regression as well.
 
 In practice, we choose checkpoints by **simulator success on dev seeds**. For `dp_final`, success was
 flat at about 78–83% between epochs 100 and 225 (see the notebook), so the exact choice of epoch 175
@@ -190,6 +210,13 @@ and 49% at Ta = 1). That result is why `dp_final` uses Ta = 4. The chunked MLP p
 284K model with 100 DDIM steps behaves differently: it does best when it replans every step
 (Ta = 1, 70%) and gets steadily worse as Ta grows. Brian's small model shows the same, 58% at Ta = 1
 and 28% at Ta = 8.
+
+For the main model the trend is an inverted U with clear diminishing returns. Going from Ta = 1 to 2
+gains 8.5 points, 2 to 4 gains another 3.5 (within noise), and beyond 4 success drops: 51% at 8, 52% at 12,
+and 47% at 15. The cost side points the same way. The policy is queried 300 / Ta times per episode, so
+Ta = 4 needs a quarter of the network calls of Ta = 1 and is also the most successful setting. Mean max
+reward peaks later than success, at Ta = 8 (0.95 versus 0.94 at Ta = 4). Long commitments still bring
+the block close, but they lose the final alignment, which needs frequent small corrections (Section 7).
 
 Replanning more often lets the policy react to where the block actually is. The cost is that
 consecutive plans can choose different modes and make the pusher jitter. Our guess is that a model
@@ -262,9 +289,7 @@ Brian tested whether the small model was simply too small. He trained a larger F
 (16.7M parameters, about 60 times the 284K small U-Net) with the same late-step weighting and evaluated it on
 50 fresh seeds (300000–300049). It reached **58% (44–71%)**, exactly what the small model reached on the same
 seeds when trained for 500 epochs and run with its final EMA weights (58%). The large model cost about three
-times as much compute and gained nothing. Its validation noise-prediction loss also started rising early,
-which looked like overfitting. As 6.1 shows, though, a rising validation loss on its own does not mean
-worse rollouts, so we do not read too much into that.
+times as much compute and gained nothing.
 
 Size is clearly not the whole story. `dp_final` has almost the same size (16.6M) and reaches 80–83%, and in
 6.7 a 4.5M version of that U-Net trained with the same settings loses only about 4 points. What differs between
@@ -440,4 +465,6 @@ The small-U-Net results in `results/kaiqi/` come from Kaiqi's earlier `pusht/` c
 - Nichol, A., and Dhariwal, P. *Improved Denoising Diffusion Probabilistic Models.* ICML 2021.
 - Perez, E., Strub, F., de Vries, H., Dumoulin, V., and Courville, A. *FiLM: Visual Reasoning with a General
   Conditioning Layer.* AAAI 2018.
+- Ross, S., Gordon, G., and Bagnell, D. *A Reduction of Imitation Learning and Structured Prediction to
+  No-Regret Online Learning.* AISTATS 2011.
 - Song, J., Meng, C., and Ermon, S. *Denoising Diffusion Implicit Models.* ICLR 2021.
