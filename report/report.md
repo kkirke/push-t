@@ -216,8 +216,7 @@ episodes (about ±13 points) can only rule out large effects.
 Each model changes one design choice relative to `dp_250`, the main U-Net (2 observation frames, relative
 actions, Ta = 4) trained for 250 epochs on the 90% training split and evaluated with its final EMA weights on
 the 200 dev seeds. Kaylee's first pass, one training run per setting (the "First pass" column below, separate from the three
-new seeds), found no difference larger than its interval. We then retrained every setting with 3 training seeds (12 models, about 15 minutes each, two at a time on an
-RTX 4080 Super); the seed changes the initialization, the batch order and which 10% of demonstrations is held out.
+new seeds), found no difference larger than its interval. We then retrained every setting with 3 training seeds (12 models); the seed changes the initialization, the batch order and which 10% of demonstrations is held out.
 Since all models see the same 200 starts, we compare them start by start, counting the starts only one model
 solves, and put a paired 95% interval on the difference (`pusht_dp/stats.py`).
 
@@ -295,8 +294,8 @@ trained on laptop GPUs and Colab, where one 16.6M model took about 36 minutes pl
 evaluation, so three seeds of every setting would have taken a full day of one person's machine. Most of
 Section 6 therefore compares single training runs, even though training seed alone moved the small 284K model
 between 56% and 60% on held-out seeds and the large U-Nets by up to 15 points (Section 6.4), as much as many
-of the effects we report. For the final report Kaiqi used his desktop RTX 4080 Super, which trained the 12 models
-of Section 6.4, two at a time, in about 1.5 hours. The headline `dp_final` is still a single training run.
+of the effects we report. For the final report we had access to a faster desktop GPU, which trained the 12 models
+of Section 6.4 in about 1.5 hours. The headline `dp_final` is still a single training run.
 
 Sampling adds its own noise, since a third of the dev starts succeed or fail depending only on the sampling
 seed. Finally, because keypoints remove the perception problem, our numbers are not comparable to the paper's
@@ -315,8 +314,7 @@ the block, to test the paper's claim that diffusion handles multimodality better
   checkpoint-selection, execution-horizon, sampler-steps, late-weighting, and training-seed experiments
   on separate dev and held-out seed sets. Ran the observation-history MLP ablation with a same-size
   control, and wrote the near-miss failure analysis. Ported both into `src/pusht_dp` (presets, `failures.py`,
-  per-step coverage in `evaluate()`, tests). For the final version, ran the three-seed ablation study on his
-  RTX 4080 Super (12 models) with start-by-start paired comparisons and the sampling-noise control
+  per-step coverage in `evaluate()`, tests). For the final version, ran the three-seed ablation study (12 models) with start-by-start paired comparisons and the sampling-noise control
   (`pusht_dp/stats.py`, `scripts/multiseed.sh`), and revised the report to address the instructor's feedback.
   Wrote the results notebook and this report.
 - **Kaylee Kirkelie**: set up the project scaffolding (uv environment, dataset loading, observation/action

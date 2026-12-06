@@ -35,7 +35,7 @@ A conservative summary is **80–83% success**.
 | `history_mlp.csv` | observation-history ablation: MLP with 1 / 2 / 4 frames + repeated-frame control, 3 training seeds each | dev, 200 episodes |
 | `failures*.csv`, `failures_traces.json` | failure buckets and coverage traces of `dp_final` (248/300 success, 37 near miss, 4 partial, 11 far) | test, 3 x 100 episodes |
 | `ablations.csv` | one change at a time vs. `dp_250` (250 epochs, Ta=4): 1 obs frame, small U-Net, absolute actions; final-epoch EMA weights, 1 training seed each | dev, 200 episodes |
-| `multiseed*.csv`, `history_dp_*_s{0,1,2}.json` | Section 6.7 ablations with 3 training seeds each (`scripts/multiseed.sh`, RTX 4080 Super): per-run results, per-episode outcomes, mean ± sd, paired differences vs. `dp_250` | dev, 200 episodes |
+| `multiseed*.csv`, `history_dp_*_s{0,1,2}.json` | Section 6.7 ablations with 3 training seeds each (`scripts/multiseed.sh`): per-run results, per-episode outcomes, mean ± sd, paired differences vs. `dp_250` | dev, 200 episodes |
 | `sampling_noise.csv` | each `dp_250` seed against itself with sampling seed 1: noise floor for the paired comparison | dev, 200 episodes |
 | `kaiqi/` | summaries from the earlier `pusht/` code in PR #1 (small U-Net, first history-MLP run, near-miss stats) | 300000–300099, 400000–400099 |
 
