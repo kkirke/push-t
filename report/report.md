@@ -23,6 +23,9 @@ unseen seeds the tuned policy reaches 80%. Our main findings come from the tunin
    lose the final alignment.
 3. The remaining failures are mostly near misses. The policy gets the T almost into place and then
    cannot finish the last few percent of alignment.
+4. Results vary a lot from run to run. Retraining with 3 seeds moves success by up to 15 points, and the
+   same model succeeds or fails on a third of the starts depending only on the sampling seed. With this
+   much noise, none of our architecture ablations is significant.
 
 ## 1. Introduction
 
@@ -281,7 +284,7 @@ demonstration 3x as often during training ("late3x"). Dash first tried this kind
 his notebook. With the small model it was better at every
 comparison we ran: 28% → 42% at 80 epochs (dev seeds), and 52% → 56% at 300 epochs (held-out seeds). However, every
 comparison used a single training seed, and the intervals are about ±10 points. We therefore cannot claim
-a reliable effect. An earlier comparison that suggested 20% → 40% used only 10 seeds (2 vs. 4 successes).
+a reliable effect. (Why we did not run more seeds is explained in Section 8.) An earlier comparison that suggested 20% → 40% used only 10 seeds (2 vs. 4 successes).
 
 ### 6.6 Model size (Brian)
 
@@ -299,12 +302,12 @@ few million parameters on keypoint observations, and that the training recipe an
 more. One caveat: with 50 episodes the intervals are about ±13 points, so this comparison can only rule out
 large effects.
 
-### 6.7 Architecture and representation ablations (Kaylee)
+### 6.7 Architecture and representation ablations (Kaylee, Kaiqi)
 
 Each model changes one design choice relative to `dp_250`: the main U-Net (16.6M parameters, 2 observation
 frames, actions relative to the pusher) trained for 250 epochs on the 90% training split, run with Ta = 4 and 16
-DDIM steps. Every model uses its final epoch-250 EMA weights and is evaluated on the 200 dev seeds, with one
-training seed each.
+DDIM steps. Every model uses its final epoch-250 EMA weights and is evaluated on the 200 dev seeds. Kaylee
+ran the first pass below with one training seed each.
 
 ![ablations](figures/ablations.png)
 
@@ -318,21 +321,49 @@ training seed each.
 \* Not comparable: absolute actions are normalized over the whole 512-pixel workspace, so the noise-prediction
 loss is measured in a different space.
 
-None of these changes moves success by more than the noise. All four intervals overlap heavily, and the
-training-seed spread reported in Section 8 (up to 10 points for the small model) is as large as these
-differences. Three points are still useful:
+None of these single runs differs from the reference by more than its interval. To find out whether the
+small differences are real, we retrained every setting with **3 training seeds** (12 models, about 15 minutes each
+on an RTX 4080 Super; the seed changes the initialization, the batch order, and which 10% of demonstrations is held
+out). All 12 models are evaluated on the same 200 dev starts, so two models can be compared **start by start**: we
+count the starts that only the reference solves and the starts that only the other model solves, and put a paired
+95% interval on the difference (`pusht_dp/stats.py`).
 
-- **The second observation frame is not what makes the policy work.** With keypoints, one frame already shows
-  where the block is. Velocity information from a second frame adds at most a few points. This matches the MLP
-  result in 6.4, where history did not help either.
-- **Relative actions are the most helpful of the three choices, but not by a significant margin.** Switching to
-  absolute pixel targets costs ~5 points (72% → 67%) and is the lowest of the four. Relative actions shrink the
-  action range from the whole workspace to a few tens of pixels around the pusher, so the same normalized
-  error means a smaller error in pixels. That should matter most in the final alignment, where failures
-  happen. One training seed cannot confirm it.
-- **A 3.6× smaller U-Net loses only ~4 points**, even though it has the *lowest* validation loss of the comparable models.
-  This is the same pattern as 6.1: validation loss does not rank policies. It also supports the note in 6.6
-  that training settings, not size, explain the gap between the small and large models.
+![(a) Success of each setting over 3 training seeds: bars are means, dots are individual seeds, error bars are one standard deviation. (b) Reference minus each ablation, paired over the same 200 starts for each of the 3 training seeds (600 pairs), with 95% intervals. The orange row compares each reference model with itself under a different sampling seed.](figures/multiseed.png)
+
+| Change from `dp_250` | Success, mean ± sd (3 seeds) | Range | Reference minus this, paired (95% CI) | McNemar p |
+| --- | ---: | ---: | ---: | ---: |
+| none (reference) | 68.3 ± 3.8% | 64.5–72.0% | — | — |
+| 1 observation frame | 64.3 ± 8.5% | 54.5–69.5% | +4.0 (−1.1 to +9.1) | 0.14 |
+| small U-Net (4.5M) | 69.0 ± 4.6% | 65.0–74.0% | −0.7 (−5.7 to +4.4) | 0.85 |
+| absolute actions | 63.5 ± 2.2% | 61.0–65.0% | +4.8 (−0.3 to +10.0) | 0.08 |
+
+What we learn from the repeated runs:
+
+- **Relative actions and the second frame each seem to be worth about 4–5 points, but neither is
+  significant.** Both point the same way as Kaylee's single runs, and both intervals barely include zero.
+  Relative actions shrink the action range from the whole workspace to a few tens of pixels around the
+  pusher, so the same normalized error means a smaller error in pixels, which should matter most in the
+  final alignment. The second frame gives velocity information, but with keypoints one frame already shows
+  where the block is, which matches the MLP result in 6.4.
+- **A 3.6× smaller U-Net is as good as the reference** (−0.7 points), even though it has the lowest
+  validation loss of the comparable models. This supports 6.6: capacity is not the bottleneck. It also
+  answers whether a lower-capacity model is more stable across training seeds: it is not (sd 4.6 vs. 3.8
+  points).
+- **Training seed matters as much as the design choices.** The 1-frame model ranges from 54.5% to 69.5%
+  across seeds. Its seed-1 run alone is 17.5 points worse than the matching reference (p < 0.001), while its
+  other two seeds are slightly *better* than the reference. One unlucky training run would have produced a
+  "significant" ablation result.
+- **Pairing helps less than we expected, because most of the start-level noise comes from sampling.** Two
+  different models disagree on 40–42% of the starts. But a reference model evaluated twice with different
+  sampling seeds already disagrees with itself on 35–38% of the starts (orange row). So for about a third of
+  the starts, whether the episode succeeds is close to a coin flip for a given model. Pairing removes the
+  starts that every model solves or every model fails, but not these. To narrow the intervals further, the
+  most direct lever is averaging over this sampling randomness: more starts, or several sampling seeds per
+  start, in addition to more training seeds.
+
+Kaylee's `dp_250` run (72%) and our seed-0 rerun of the same configuration (68.5%) differ by 3.5 points. That is
+within the sampling noise above and comes from running on different GPUs, where some operations are not
+bit-for-bit deterministic.
 
 `dp_250` (72%) is also 11 points below `dp_final` (83% on test, 83% at its selected epoch on dev). The only
 differences are the extra 10% of demonstrations and picking the checkpoint by dev-seed success instead of
@@ -384,14 +415,17 @@ the last few millimeters of alignment, where small errors in the action matter m
 
 ## 8. Limitations and next steps
 
-- **One training run per setting.** Except for the 3 training seeds of the small model, every ablation
-  compares single training runs. Training seed alone moved the small model between 56% and 60% on
-  held-out seeds and between 64% and 74% on the 50-seed set, which is as large as some of the effects
-  we report.
-- **Ablations are single runs on dev seeds.** The Section 6.7 ablations (1 observation frame, small U-Net,
-  absolute actions) each use one training seed and the final-epoch weights. None differs from the reference
-  by more than its confidence interval. Separating effects of a few points would need several training
-  seeds per setting.
+- **Few training seeds, because of compute.** Until the last week we trained on laptop GPUs and Colab,
+  where one 16.6M model took about 36 minutes and an evaluation run several more. Three seeds of every
+  setting would have taken a full day of one person's machine, so most of Section 6 compares single
+  training runs. Training seed alone moved the small 284K model between 56% and 60% on held-out seeds and
+  the large U-Nets by up to 15 points (Section 6.7), which is as large as many of the effects we report.
+  For the final report we used a desktop RTX 4080 Super, which trained the 12 models of Section 6.7 in
+  about 1.5 hours. The headline `dp_final` is still a single training run.
+- **Sampling noise per start.** A third of the dev starts succeed or fail depending only on the sampling
+  seed (Section 6.7). Every success rate in this report is therefore noisier than its episode count
+  suggests, and differences of a few points need either many more starts or several sampling seeds per
+  start.
 - **Keypoints, not images.** Keypoint observations remove the perception problem, so our numbers are not
   comparable to the paper's image-based results.
 - **Next experiments,** in order of expected value: (1) a precision-focused final phase, such as more
