@@ -159,6 +159,22 @@ def exp_multiseed():
     print(summary.to_string(index=False)); print(paired.to_string(index=False))
 
 
+def exp_sampling_noise():
+    """Noise floor for the paired comparison: each reference model against itself with a
+    different sampling seed, on the same dev starts. Needs multiseed_episodes.csv."""
+    from pusht_dp.stats import paired_difference
+    base = pd.read_csv(RES / "multiseed_episodes.csv")
+    rows = []
+    for s in range(3):
+        f = CK / f"dp_250_s{s}" / "model.pt"
+        r, e = run(load_policy(f).reseed(1), DEV_SEEDS, model="dp_250", train_seed=s, sample_seed=1)
+        b = base[(base.model == "dp_250") & (base.train_seed == s)].set_index("seed").loc[e.seed]
+        rows.append({"train_seed": s, "success_sample0": b.success.mean(), "success_sample1": r["success_rate"],
+                     **paired_difference(b.success.values, e.success.values)})
+    pd.DataFrame(rows).to_csv(RES / "sampling_noise.csv", index=False)
+    print(pd.DataFrame(rows).to_string(index=False))
+
+
 def exp_history_mlp():
     """Observation-history ablation for the single-step MLP: 1, 2 or 4 observed frames,
     plus a same-size control that repeats the current frame. 3 training seeds each.
@@ -207,7 +223,7 @@ def copy_histories():
 EXPERIMENTS = {"histories": copy_histories, "select": exp_select, "main": exp_main, "horizon": exp_horizon, "sampler": exp_sampler, "ema": exp_ema,
                "training_length": exp_training_length, "ablations": exp_ablations,
                "history_mlp": exp_history_mlp, "failures": exp_failures,
-               "multiseed": exp_multiseed}
+               "multiseed": exp_multiseed, "sampling_noise": exp_sampling_noise}
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or EXPERIMENTS:
