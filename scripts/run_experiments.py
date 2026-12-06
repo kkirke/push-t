@@ -134,6 +134,31 @@ def exp_ablations():
     save("ablations", rows)
 
 
+MULTISEED = [("dp_250", "reference (250 epochs, Ta=4)"), ("dp_obs1", "1 obs frame"),
+             ("dp_small", "small U-Net"), ("dp_absolute", "absolute actions")]
+
+
+def exp_multiseed():
+    """Section 6.7 ablations with 3 training seeds each, evaluated on the same 200 dev
+    starts so models can be compared start by start. Train first: scripts/multiseed.sh."""
+    from pusht_dp.stats import paired_table, seed_summary
+    rows, eps = [], []
+    for name, desc in MULTISEED:
+        for s in range(3):
+            f = CK / f"{name}_s{s}" / "model.pt"
+            if not f.exists():
+                print("skip", f)
+                continue
+            r, e = run(load_policy(f).reseed(0), DEV_SEEDS, model=name, change=desc, train_seed=s)
+            rows.append(r), eps.append(e)
+    save("multiseed", rows, eps)
+    summary = seed_summary(pd.DataFrame(rows))
+    paired = paired_table(pd.concat(eps), reference="dp_250")
+    summary.to_csv(RES / "multiseed_summary.csv", index=False)
+    paired.to_csv(RES / "multiseed_paired.csv", index=False)
+    print(summary.to_string(index=False)); print(paired.to_string(index=False))
+
+
 def exp_history_mlp():
     """Observation-history ablation for the single-step MLP: 1, 2 or 4 observed frames,
     plus a same-size control that repeats the current frame. 3 training seeds each.
@@ -181,7 +206,8 @@ def copy_histories():
 
 EXPERIMENTS = {"histories": copy_histories, "select": exp_select, "main": exp_main, "horizon": exp_horizon, "sampler": exp_sampler, "ema": exp_ema,
                "training_length": exp_training_length, "ablations": exp_ablations,
-               "history_mlp": exp_history_mlp, "failures": exp_failures}
+               "history_mlp": exp_history_mlp, "failures": exp_failures,
+               "multiseed": exp_multiseed}
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or EXPERIMENTS:
