@@ -19,7 +19,8 @@ unseen seeds the tuned policy reaches 80%. Our main findings come from the tunin
 2. The number of actions executed before replanning matters, and the best value depends on the
    model and sampler.
 3. The remaining failures are mostly near misses. The policy gets the T almost into place and then
-   cannot finish the last few percent of alignment.
+   cannot finish the last few percent of alignment. Switching to finer planning once the T is nearly
+   in place recovers some of them: +3.3 points over 1,000 held-out episodes (95% CI +0.1 to +6.5).
 
 ## 1. Introduction
 
@@ -76,8 +77,9 @@ After that, we kept separate seed sets for tuning and for final results:
 | --- | --- |
 | 200000–200199 | dev: every tuning decision for the main pipeline (`src/pusht_dp`) |
 | 100000–100099 | test: the headline table, touched once at the end |
-| 300000–300199 | a second unseen set, used once to re-check the final model |
+| 300000–300199 | a second unseen set, used once to re-check the final model, and in the precision comparison (7.1) |
 | 300000–300099, 400000–400099 | dev and held-out sets for Kaiqi's side experiments (`pusht/`, PR #1) |
+| 500000–500499 | unused layouts, added to check the precision comparison (7.1) |
 
 Intervals are 95% Wilson intervals over episodes. Diffusion results pool 3 sampling seeds over the
 same 100 starts. These pooled intervals are a bit optimistic, because the three runs share starting
@@ -357,6 +359,59 @@ from PR #1 looks the same, except that about a third of its failures are still i
 So the hard part is not finding the right pushing strategy, which diffusion already handles. It is
 the last few millimeters of alignment, where small errors in the action matter most.
 
+### 7.1 Targeting the near misses: a precision final phase (James)
+
+If most failures happen during final alignment, the policy could plan more carefully only there.
+`PrecisionPolicy` (`src/pusht_dp/precision.py`) wraps `dp_final`. In every episode whose current coverage is
+at or above a threshold, it plans with finer settings: a smaller Ta, more denoising steps, or both. Below the
+threshold it runs exactly as before, and it switches back if a correction pushes coverage below the threshold
+again. Coverage is computed from the observation itself: the 8 keypoints are the corners of the T's two
+rectangles and the goal pose is fixed, so the policy uses no information it does not already have. This
+computed coverage matches the simulator's own value to within 1e-6. No retraining is involved.
+
+**Tuning on dev seeds.** We tried switching at 80%, 85% or 90% coverage, combined with three precision
+settings: Ta = 1, Ta = 2, and Ta = 1 with 100-step DDPM. All nine scored between 79% and 84% on the 200 dev
+seeds, against 81.5% for `dp_final`, well inside the ±5.4-point interval of a 200-episode estimate (left
+panel below). We kept the best, switching to Ta = 1 at 80% coverage (84% on dev), knowing that picking the
+best of nine flatters it.
+
+![precision final phase](figures/precision.png)
+
+**Held-out comparison.** Both versions ran on the same layouts with the same sampling seed, so episodes are
+compared in pairs. The p-value is an exact two-sided McNemar test on the episodes that only one version
+solved. The interval resamples whole starting layouts, so the three test runs on the same 100 layouts are
+not counted as independent.
+
+| Held-out set | Episodes (layouts) | `dp_final` | + precision | Difference, points (95% CI) | Fixed / broken | p |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| test, 3 sampling seeds | 300 (100) | 77.7% | 81.0% | +3.3 (−2.7 to +9.7) | 45 / 35 | 0.31 |
+| fresh, 300000–300199 | 200 (200) | 78.0% | 84.5% | +6.5 (−0.5 to +13.5) | 32 / 19 | 0.09 |
+| unused, 500000–500499 | 500 (500) | 79.8% | 81.8% | +2.0 (−2.4 to +6.4) | 67 / 57 | 0.42 |
+| **all** | **1000 (800)** | **78.8%** | **82.1%** | **+3.3 (+0.1 to +6.5)** | **144 / 111** | **0.045** |
+
+The precision phase helps, but modestly: +3.3 points, which removes about one failure in six (21.2% → 17.9%).
+The first 500 held-out episodes suggested +4.6 points. The 500 unused layouts, run afterwards to check that
+result, gave +2.0, so part of the first estimate was luck. Pooled over 800 layouts, the interval's lower end
+is just above zero.
+
+It helps where it was aimed. Across all 1,000 episodes, near misses fell from 165 to 135, while partial
+(9 → 8) and far (38 → 36) failures barely changed. Precision mode only acts once the T is mostly in place,
+so it cannot rescue episodes that never get close.
+
+It costs compute: over all held-out runs, evaluation took 2.0× as long (527 s vs. 262 s), because the policy
+replans every step once coverage passes 80%.
+
+Two caveats:
+
+- **These runs used a different GPU.** They ran on a Colab T4. There, `dp_final` scores 77.7% on the test
+  seeds, against 83% in Section 5 with the same checkpoint and seeds, and its mean episode lengths differ
+  too, so the episodes really play out differently. Our best explanation is that small floating-point
+  differences change the diffusion samples and then compound over the episode, but we have not confirmed
+  this. Both versions in this section ran on the same GPU, so the comparison is fair, but its absolute
+  numbers should not be compared with Section 5's.
+- **The grid did not try more denoising steps without changing Ta.** Every setting replans more often (Ta =
+  1 or 2), so we cannot tell whether a more precise plan alone would help.
+
 ## 8. Limitations and next steps
 
 - **One training run per setting.** Except for the 3 training seeds of the small model, every ablation
@@ -369,11 +424,13 @@ the last few millimeters of alignment, where small errors in the action matter m
   seeds per setting.
 - **Keypoints, not images.** Keypoint observations remove the perception problem, so our numbers are not
   comparable to the paper's image-based results.
-- **Next experiments,** in order of expected value: (1) a precision-focused final phase, such as more
-  denoising steps or Ta = 1 once coverage passes ~85%, since that is where failures happen; (2) a few
-  training seeds of `dp_final` to put an interval on the headline; (3) checking the paper's claim that
-  diffusion handles multimodality better, by measuring how often consecutive plans switch sides of
-  the block.
+- **Results depend on the GPU.** The same checkpoint and seeds gave 83% on the GPU behind Section 5 and
+  77.7% on a Colab T4 (7.1). Comparisons within one run are fair, but numbers from different GPUs should
+  not be mixed.
+- **Next experiments,** in order of expected value: (1) a few training seeds of `dp_final` to put an
+  interval on the headline; (2) the precision phase (7.1) on the GPU used for Section 5, plus more denoising
+  steps without changing Ta, which our grid left out; (3) checking the paper's claim that diffusion handles
+  multimodality better, by measuring how often consecutive plans switch sides of the block.
 
 ## 9. Contributions
 
@@ -407,8 +464,9 @@ the last few millimeters of alignment, where small errors in the action matter m
   on branch `james/precision-phase`): once the T covers enough of the goal, the policy switches to finer
   planning (smaller Ta and/or more denoising steps), with coverage computed from the observed keypoints.
   To support this he reworked `evaluate()` to keep a per-environment action queue, so environments in one
-  batch can plan different numbers of actions; trajectories for existing policies are unchanged. Results
-  will be in the final report.
+  batch can plan different numbers of actions; trajectories for existing policies are unchanged. Tuned it
+  on dev seeds and compared it with `dp_final` on 1,000 held-out episodes, adding 500 unused seeds to check
+  the first result (Section 7.1). Ran these experiments on Colab and wrote Section 7.1 and its notebook section.
 
 ## Reproducing
 
@@ -426,6 +484,13 @@ for p in mlp_single mlp_h2 mlp_h4 mlp_repeat4; do
   for s in 1 2; do uv run python scripts/train.py $p --seed $s --name ${p}_s$s; done
 done
 uv run python scripts/run_experiments.py history_mlp failures
+```
+
+The precision-phase results (7.1) need the `dp_final` checkpoint at `checkpoints/dp_final/best.pt`. They
+were run on a Colab GPU with `notebooks/colab_precision.ipynb`, which runs:
+
+```sh
+uv run python scripts/run_experiments.py precision precision_final precision_extra
 ```
 
 The small-U-Net results in `results/kaiqi/` come from Kaiqi's earlier `pusht/` code (PR #1, commit `750eb65`):
