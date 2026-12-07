@@ -62,7 +62,7 @@ The precision-phase results in `results/precision*.csv` were run on Colab with `
 The small-U-Net results in `results/kaiqi/` come from the earlier `pusht/` code (PR #1, commit `750eb65`).
 
 Tables and figures: `uv run jupyter nbconvert --to notebook --execute notebooks/results.ipynb` (about 10 s).
-The report PDF (5 pages, 11pt, A4; `report_refs.md` is the same length with references on a sixth page and a few more details):
+The report PDF (5 pages including references, 11pt, A4):
 
 ```
 cd report && pandoc report.md -o report.pdf --pdf-engine=xelatex --lua-filter tabular.lua -H float.tex \
