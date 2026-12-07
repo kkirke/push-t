@@ -42,6 +42,34 @@ uv run python scripts/run_experiments.py select main horizon ema training_length
 
 `uv run python scripts/train.py --list` shows every preset's full configuration.
 
+The other experiments in the report:
+
+```
+# observation-history MLP ablation (3 training seeds each) and the failure analysis
+for p in mlp_single mlp_h2 mlp_h4 mlp_repeat4; do
+  uv run python scripts/train.py $p
+  for s in 1 2; do uv run python scripts/train.py $p --seed $s --name ${p}_s$s; done
+done
+uv run python scripts/run_experiments.py history_mlp failures
+
+scripts/multiseed.sh                                  # architecture ablations, 3 training seeds (12 trainings)
+uv run python scripts/run_experiments.py sampling_noise
+scripts/final_seeds.sh                                # dp_final with 3 new training seeds + precision phase
+uv run python scripts/run_experiments.py precision precision_final precision_extra   # needs checkpoints/dp_final/best.pt
+```
+
+The precision-phase results in `results/precision*.csv` were run on Colab with `notebooks/colab_precision.ipynb`.
+The small-U-Net results in `results/kaiqi/` come from the earlier `pusht/` code (PR #1, commit `750eb65`).
+
+Tables and figures: `uv run jupyter nbconvert --to notebook --execute notebooks/results.ipynb` (about 10 s).
+The report PDF (5 pages, 11pt, A4):
+
+```
+cd report && pandoc report.md -o report.pdf --pdf-engine=xelatex -H float.tex -V papersize=a4 \
+  -V geometry:margin=1in -V fontsize=11pt -V mainfont="Times New Roman" -V monofont="Menlo" \
+  -V monofontoptions="Scale=0.85" -V colorlinks=true --resource-path=.
+```
+
 ## Layout
 
 ```
