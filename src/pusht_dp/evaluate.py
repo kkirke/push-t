@@ -13,10 +13,14 @@ A policy is anything with a batched `predict` method:
         returns:     (B, k, 2) raw actions (pixel coordinates) to execute now,
                      in order, k >= 1. After executing them, predict is called
                      again with fresh observations ("receding horizon").
+                     Rows may plan different numbers of actions: pad the
+                     shorter ones at the end with NaN.
 
 `evaluate` runs all seeds side by side in lockstep so a neural policy gets one
 batched forward pass per planning step instead of one per episode. That makes
 a 50-episode evaluation of a diffusion policy take ~1 minute instead of ~30.
+Each environment keeps its own queue of planned actions and is replanned when
+the queue runs out, so the result is the same as evaluating it alone.
 """
 
 from collections import deque
@@ -32,6 +36,8 @@ from pusht_dp.data import make_obs
 MAX_STEPS = 300
 TEST_SEEDS = list(range(100_000, 100_100))  # final numbers in the report
 DEV_SEEDS = list(range(200_000, 200_200))  # used for every tuning decision (200 episodes)
+FRESH_SEEDS = list(range(300_000, 300_200))  # final re-check, never used for anything else
+EXTRA_SEEDS = list(range(500_000, 500_500))  # more held-out layouts for the precision comparison (unused elsewhere)
 
 
 class Policy(Protocol):
@@ -74,40 +80,40 @@ def evaluate(policy: Policy, seeds=DEV_SEEDS, record: bool = False, progress: bo
     success = np.zeros(n, dtype=bool)
     steps = np.zeros(n, dtype=int)
     active = np.ones(n, dtype=bool)
-    t = 0
+    queues = [deque() for _ in range(n)]  # planned actions not yet executed
     pbar = None
     if progress:
         from tqdm import tqdm
 
         pbar = tqdm(total=MAX_STEPS, desc="eval", leave=False)
     while active.any():
-        idx = np.flatnonzero(active)
-        actions = np.asarray(policy.predict(np.stack([np.stack(hist[i]) for i in idx])), dtype=np.float32)
-        assert actions.ndim == 3 and actions.shape[0] == len(idx) and actions.shape[2] == 2, actions.shape
-        for j in range(actions.shape[1]):
-            for row, i in enumerate(idx):
-                if not active[i]:
-                    continue
-                # gym-pusht does not clip actions; a far-away target makes the
-                # agent fly through walls, so keep targets inside the workspace.
-                a = np.clip(actions[row, j], 0.0, 512.0)
-                raw, reward, terminated, truncated, info = envs[i].step(a)
-                o = _obs(raw)
-                hist[i].append(o)
-                paths[i].append(o[:2])
-                coverage[i].append(float(info["coverage"]))
-                max_reward[i] = max(max_reward[i], float(reward))
-                success[i] |= bool(info["is_success"])
-                steps[i] += 1
-                if record:
-                    frames[i].append(envs[i].render())
-                if terminated or truncated:
-                    active[i] = False
-            t += 1
-            if pbar:
-                pbar.update(1)
-            if not active.any():
-                break
+        # Replan, in one batch, every environment that has run out of actions.
+        need = [i for i in np.flatnonzero(active) if not queues[i]]
+        if need:
+            actions = np.asarray(policy.predict(np.stack([np.stack(hist[i]) for i in need])), dtype=np.float32)
+            assert actions.ndim == 3 and actions.shape[0] == len(need) and actions.shape[2] == 2, actions.shape
+            for row, i in enumerate(need):
+                chunk = actions[row][~np.isnan(actions[row]).any(axis=1)]  # drop NaN padding
+                assert len(chunk) >= 1, f"policy planned no actions for seed {seeds[i]}"
+                queues[i].extend(chunk)
+        for i in np.flatnonzero(active):
+            # gym-pusht does not clip actions; a far-away target makes the
+            # agent fly through walls, so keep targets inside the workspace.
+            a = np.clip(queues[i].popleft(), 0.0, 512.0)
+            raw, reward, terminated, truncated, info = envs[i].step(a)
+            o = _obs(raw)
+            hist[i].append(o)
+            paths[i].append(o[:2])
+            coverage[i].append(float(info["coverage"]))
+            max_reward[i] = max(max_reward[i], float(reward))
+            success[i] |= bool(info["is_success"])
+            steps[i] += 1
+            if record:
+                frames[i].append(envs[i].render())
+            if terminated or truncated:
+                active[i] = False
+        if pbar:
+            pbar.update(1)
     if pbar:
         pbar.close()
     for env in envs:
