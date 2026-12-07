@@ -29,7 +29,7 @@ budget, and we report success rate as well as mean max reward, to separate finis
 We use `lerobot/pusht_keypoints` (206 human demonstrations, 25,650 frames at 10 Hz). An observation is 18
 numbers: the pusher's (x, y) and 8 keypoints of the block. These keypoints are a handcrafted state that the
 simulator reports exactly, so our task has no perception problem, unlike the image-based version. An action is
-the (x, y) target of the pusher. In `gym-pusht` the reward is the fraction of the target covered, divided by
+the (x, y) target of the pusher, and validation splits are by episode. In `gym-pusht` the reward is the fraction of the target covered, divided by
 0.95 and clipped to 1. An episode succeeds once coverage exceeds 95% and lasts at most 300 steps. We report the
 paper's mean max reward and the success rate, since an episode stuck at 90% coverage scores 0.95 without
 finishing the task. Each simulator seed fixes one start. Tuning of the main model used 200 dev seeds (50 for quick sweeps), and
@@ -52,7 +52,7 @@ own held-out seeds) lets us check which findings hold across very different mode
 
 | Policy (test seeds, 3 sampling seeds for diffusion) | Mean max reward | Success (95% CI) |
 | ------------------------------------------- | -----------: | ---------------: |
-| Random / linear (MSE) | 0.13 / 0.12 | 0% / 0% |
+| Random / linear (MSE) | 0.13 / 0.12 | 0% (0–4%) |
 | MLP (MSE) | 0.53 | 2% (1–7%) |
 | MLP + chunking (MSE) | 0.64 | 13% (8–21%) |
 | Diffusion, paper defaults (`dp`) | 0.92 | 50% (45–56%) |
@@ -61,7 +61,7 @@ own held-out seeds) lets us check which findings hold across very different mode
 The 83% pools 300 episodes (77%, 85% and 86% for the three sampling seeds). Chunking alone takes the MLP from 2% to 13%, but the same inputs and outputs trained as a diffusion model reach
 50% even with untuned defaults, so most of the gain comes from the generative objective. The 83% reproduces in
 a fresh process, gives 80% on 200 further unseen seeds, and 78% when 50 episodes run one at a time instead of in
-a batch. Because it is one training run, we retrained `dp_final` with three new seeds and repeated its protocol
+a batch (ruling out a bug in our batched evaluator). Because it is one training run, we retrained `dp_final` with three new seeds and repeated its protocol
 (checkpoint chosen on dev). The new models score 82.0%, 76.3% and 78.3% on test, so `dp_final` reaches
 79.8 ± 3.0% (mean ± sd) over four runs. Sampling alone moves a model a lot: one of them scores 68% with one
 sampling seed and 84% with another on the same 100 starts. We take about 80% as our result. Chi et al. (2023) report 0.95 (best checkpoint) for
@@ -96,8 +96,8 @@ best at Ta = 1 (70%), perhaps because its samples are more consistent from step 
 EMA made no measurable difference. Giving the single-step MLP 2 or 4 past observations cut validation MSE by
 more than 4x but did not help in the simulator (mean max reward 0.48, 0.37, 0.49 for 1, 2, 4 frames, 3 seeds
 each), which again shows that offline loss does not predict closed-loop success. Oversampling the last 25% of
-each demonstration helped the 284K U-Net in every comparison (28% → 42% at 80 epochs), but within single-run
-noise. Brian trained a 16.7M U-Net, about `dp_final`'s size, with the 284K implementation's recipe, and it matched
+each demonstration helped the 284K U-Net in both comparisons (28% → 42% at 80 epochs on dev, 52% → 56% at 300 on held-out
+seeds), but within single-run noise. Brian trained a 16.7M U-Net, about `dp_final`'s size, with the 284K implementation's recipe, and it matched
 the 284K U-Net (58% on 50 fresh seeds, ±13 points), so `dp_final`'s recipe and Ta = 4 seem to matter more
 than capacity.
 
@@ -144,9 +144,9 @@ the 52 are still improving in their last 30 steps, so they are stuck rather than
 
 James tested whether planning more finely near the goal helps. `PrecisionPolicy` switches to Ta = 1 once
 coverage, computed from the observed keypoints, passes 80% (the best of 9 settings on dev, which flatters it). On the original
-`dp_final`, over 1,000 held-out episodes on a Colab GPU, it raised success from 78.8% to 82.1% (+3.3 points, 95% CI 0.1 to 6.5, McNemar
-p = 0.045) and cut near misses from 165 to 135. On our three retrained models (900 paired test episodes),
-the gain shrank to +0.8 points (−2.7 to 4.1, p = 0.71) and near misses barely moved (167 → 158), and 100-step DDPM with Ta unchanged lost 3.3 points
+`dp_final`, over 1,000 held-out episodes on a Colab GPU, it raised success from 78.8% to 82.1% (+3.3 points; 95% CI 0.1 to 6.5, resampling layouts;
+McNemar p = 0.045) and cut near misses from 165 to 135. On our three retrained models (900 paired test episodes),
+the gain shrank to +0.8 points (−2.7 to 4.1, p = 0.71) and near misses barely moved (167 → 158), and switching to 100-step DDPM (Ta unchanged) from 80% coverage lost 3.3 points
 (p = 0.08). The gain did not replicate, so it is at most small, and more careful sampling from the same model does
 not seem to fix the near misses.
 
