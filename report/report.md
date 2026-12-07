@@ -11,7 +11,8 @@ experiments we only summarize here.
 We train a diffusion policy (Chi et al., 2023) on Push-T, an object manipulation task from robotics, using
 keypoint observations. The keypoints are a handcrafted state representation read directly from the simulator,
 so the policy does not have to learn perception from images. On 100 held-out test episodes our tuned policy
-reaches 83% success and 0.96 mean max reward, and on another 200 unseen episodes it reaches 80%. The best
+reaches 83% success and 0.96 mean max reward, and on another 200 unseen episodes it reaches 80%. Over four
+training runs it averages 80 ± 3% on the test episodes. The best
 mean-squared-error (MSE) baseline trained on the same 206 human demonstrations, an MLP that also predicts action chunks, reaches 13%.
 Our main findings come from tuning:
 
@@ -22,8 +23,8 @@ Our main findings come from tuning:
    from 49% when replanning every step to 61% at 4 steps and back to about 50%. Mean max reward peaks later,
    at 8 steps. Smaller models do best when they replan every step.
 3. The remaining failures are mostly near misses, where the T is almost in place but the last few percent
-   of alignment never happens. Planning more finely once the T is nearly in place recovers some of them:
-   +3.3 points over 1,000 held-out episodes (95% CI +0.1 to +6.5).
+   of alignment never happens. Planning more finely once the T is nearly in place recovered some of them for
+   our final model (+3.3 points over 1,000 held-out episodes), but not for three retrained copies of it (+0.8).
 4. Retraining with 3 seeds moves success by up to 15 points, and the same model succeeds or fails on a third
    of the starts depending only on the sampling seed. With this much noise, none of our architecture
    ablations is significant.
@@ -124,8 +125,11 @@ generative objective. Many MLP episodes stay near zero reward because the pusher
 diffusion policies reach a max reward near 1.0 in almost every episode (notebook, section 1).
 
 The 83% held up when we checked it. It reproduces exactly in a fresh process, the 200 seeds
-300000–300199 give 80%, and running 50 test episodes one at a time instead of in a batch, to rule out a batching bug, gives 78%. We take
-80–83% as our result. Table 1 of Chi et al. (2023) reports 0.95 at the best checkpoint and 0.91 averaged over
+300000–300199 give 80%, and running 50 test episodes one at a time instead of in a batch, to rule out a batching bug, gives 78%. It is, however, a single training run. We retrained `dp_final` with three new training seeds on
+another GPU and repeated its protocol, choosing the checkpoint on the dev seeds (epochs 150, 175 and 125). On
+the test seeds the new models score 82.0%, 76.3% and 78.3% (3 sampling seeds each, against 81%, 79% and 82.5% at the selected
+epochs on dev), so over all four runs `dp_final` reaches 79.8 ± 3.0% (mean ± sd). Sampling alone moves one model a lot: one of them scores 68% with one sampling seed and 84% with
+another on the same 100 starts. We take about 80% as our result. Table 1 of Chi et al. (2023) reports 0.95 at the best checkpoint and 0.91 averaged over
 the last 10 checkpoints for their CNN diffusion policy on keypoints, against our 0.96 mean max reward and
 82.7% success (3 × 100 test episodes) after much shorter training. Reward normalization, checkpoint selection
 and evaluation differ, so this only suggests comparable performance.
@@ -289,7 +293,7 @@ than slow. The 11 episodes in the far bucket mostly plateau early, as if the pol
 those starts. Diffusion usually picks a workable way to push the block, and most of the remaining failures come from small
 alignment errors just below the 95% threshold.
 
-### 7.1 Planning more finely near the goal (James)
+### 7.1 Planning more finely near the goal (James; replication by Kaiqi)
 
 If most failures happen during final alignment, the policy could plan more carefully only there.
 `PrecisionPolicy` (`src/pusht_dp/precision.py`) wraps `dp_final` and, once the T covers enough of the goal,
@@ -315,7 +319,7 @@ interval resamples whole layouts, because the three test runs share their 100 la
 
 ![Left: the nine precision settings on the 200 dev seeds, with 95% intervals; the dashed line is `dp_final` without switching. Right: `dp_final` and the precision phase on each held-out run, on the same layouts.](figures/precision.png)
 
-The gain is real but modest: +3.3 points, or about one failure in six (21.2% → 17.9%). The first 500 held-out
+For this checkpoint the gain is modest: +3.3 points, or about one failure in six (21.2% → 17.9%). The first 500 held-out
 episodes suggested +4.6 points, and the 500 unused layouts we ran afterward to check that gave +2.0, so part
 of the first estimate was luck. The phase helps where it was aimed: near misses fell from 165 to 135, while
 partial (9 → 8) and far (38 → 36) failures barely moved, since it only acts once the T is mostly in place. It
@@ -324,9 +328,22 @@ also doubles evaluation time (527 s vs. 262 s), because the policy replans every
 These runs used a Colab T4, where `dp_final` scored 77.7% on the test seeds instead of the 83% in Section 5,
 with the same checkpoint and seeds. Our best guess is that small floating-point differences change the
 diffusion samples and then compound over an episode, but we did not confirm it. Both versions ran on the same
-GPU, so the comparison is fair, but its absolute numbers should not be compared with Section 5. The grid also
-never tried more denoising steps without a smaller Ta, so we cannot tell whether a more precise plan alone
-would help.
+GPU, so the comparison is fair, but its absolute numbers should not be compared with Section 5.
+
+To check whether the gain holds for other training runs, we repeated the test comparison on the three
+retrained `dp_final` models from Section 5 (900 paired episodes over the same 100 layouts, same interval
+method). We also added the setting the grid left out, 100-step DDPM from 80% coverage with Ta unchanged.
+
+| Precision setting | `dp_final` | +precision | Diff. (95% CI) | Fixed/broken | p |
+| --------------------------- | ---------: | -----------: | -----------------: | -------------: | ------: |
+| Ta = 1 | 78.9% | 79.7% | +0.8 (−2.7, 4.1) | 132/125 | 0.71 |
+| 100-step DDPM, Ta = 4 | 78.9% | 75.6% | −3.3 (−7.1, 0.4) | 123/153 | 0.08 |
+
+With Ta = 1 the gain shrinks to +0.8 points, no single model gains more than 2.3, and near misses barely move
+(167 → 158). More denoising steps alone does not help and, if anything, adds near misses (167 → 190). So the
++3.3 points on the original checkpoint do not carry over to other training runs. Replanning more often near
+the goal helps at most a little, and the near misses seem to need more than more careful sampling from the
+same model.
 
 ## 8. Limitations and next steps
 
@@ -336,17 +353,16 @@ evaluation, so three seeds of every setting would have taken a full day of one p
 Section 6 therefore compares single training runs, even though training seed alone moved the small 284K model
 between 56% and 60% on held-out seeds and the large U-Nets by up to 15 points (Section 6.4), as much as many
 of the effects we report. For the final report we had access to a faster desktop GPU, which trained the 12 models
-of Section 6.4 in about 1.5 hours. The headline `dp_final` is still a single training run.
+of Section 6.4 in about 1.5 hours, and three more runs of `dp_final` (Section 5) in about 40 minutes.
 
 Sampling adds its own noise, since a third of the dev starts succeed or fail depending only on the sampling
 seed, and even the GPU matters: the same checkpoint and seeds gave 83% in Section 5 and 77.7% on a Colab T4
 (7.1), so we only compare numbers from the same machine. Finally, because keypoints remove the perception
 problem, our numbers are not comparable to the paper's image-based results.
 
-If we continued, we would first train a few seeds of `dp_final` to put an interval on the headline. Next we
-would rerun the precision phase on the GPU behind Section 5, adding more denoising steps without changing Ta,
-and then measure how often consecutive plans switch sides of
-the block, to test the paper's claim that diffusion handles multimodality better.
+If we continued, we would first evaluate every model with several sampling seeds on many more starts, since
+sampling noise now limits most of our comparisons. Then we would measure how often consecutive plans switch
+sides of the block, to test the paper's claim that diffusion handles multimodality better.
 
 ## 9. Contributions
 
@@ -356,7 +372,8 @@ the block, to test the paper's claim that diffusion handles multimodality better
   on separate dev and held-out seed sets. Ran the observation-history MLP ablation with a same-size
   control, and wrote the near-miss failure analysis. Ported both into `src/pusht_dp` (presets, `failures.py`,
   per-step coverage in `evaluate()`, tests). For the final version, ran the three-seed ablation study (12 models) with start-by-start paired comparisons and the sampling-noise control
-  (`pusht_dp/stats.py`, `scripts/multiseed.sh`), and revised the report to address the instructor's feedback.
+  (`pusht_dp/stats.py`, `scripts/multiseed.sh`), retrained `dp_final` with three new seeds to put an interval
+  on the headline and to re-test the precision phase (`scripts/final_seeds.sh`), and revised the report to address the instructor's feedback.
   Wrote the results notebook and this report.
 - **Kaylee Kirkelie**: set up the project scaffolding (uv environment, dataset loading, observation/action
   windowing, normalization, tests) and the 2D two-cluster toy comparing DDPM with MSE regression. Built the
@@ -402,6 +419,7 @@ for p in mlp_single mlp_h2 mlp_h4 mlp_repeat4; do
 done
 uv run python scripts/run_experiments.py history_mlp failures
 scripts/multiseed.sh    # Section 6.4: 12 trainings + evaluation
+scripts/final_seeds.sh  # Sections 5 and 7.1: dp_final with 3 new training seeds
 uv run python scripts/run_experiments.py sampling_noise
 uv run python scripts/run_experiments.py precision precision_final precision_extra   # 7.1, needs checkpoints/dp_final/best.pt
 ```
