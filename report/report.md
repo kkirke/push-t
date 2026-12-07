@@ -32,8 +32,10 @@ simulator reports exactly, so our task has no perception problem, unlike the ima
 the (x, y) target of the pusher. In `gym-pusht` the reward is the fraction of the target covered, divided by
 0.95 and clipped to 1. An episode succeeds once coverage exceeds 95% and lasts at most 300 steps. We report the
 paper's mean max reward and the success rate, since an episode stuck at 90% coverage scores 0.95 without
-finishing the task. Each simulator seed fixes one start. All tuning used 200 dev seeds, and the headline uses
-100 test seeds touched once at the end. Intervals are 95% Wilson intervals unless stated otherwise.
+finishing the task. Each simulator seed fixes one start. Tuning of the main model used 200 dev seeds (50 for quick sweeps), and
+the headline uses 100 test seeds that no tuning decision saw; we reused them later only for the replications
+in Sections 3 and 5. Diffusion sampling is random, so diffusion results pool 3 sampling seeds (seeds of the
+denoising noise) over the same starts, which makes their 95% Wilson intervals somewhat optimistic.
 
 All policies share data loading, normalization to [−1, 1] and evaluation. The MSE baselines are a linear map,
 an MLP (3 × 256) from the current observation to the next action, and a chunked MLP with the diffusion policy's
@@ -43,7 +45,8 @@ chunking from that of the diffusion objective. The diffusion policy is a 16.6M-p
 to the pusher and executes Ta of them. It is trained with AdamW (lr 1e-4, cosine decay) and evaluated with EMA
 weights. `dp` uses the paper's defaults (Ta = 8, 500 epochs); `dp_final` uses Ta = 4 and 250 epochs, with the
 checkpoint (saved every 25 epochs) chosen by dev success. A second, independent implementation with a 284K U-Net
-lets us check which findings hold across very different models.
+and a different recipe (3 observations, z-score inputs, Adam at a fixed lr 1e-3, 100-step DDIM; 58% on its
+own held-out seeds) lets us check which findings hold across very different models.
 
 ## 3. Results
 
@@ -55,49 +58,56 @@ lets us check which findings hold across very different models.
 | Diffusion, paper defaults (`dp`) | 0.92 | 50% (45–56%) |
 | **Diffusion, tuned (`dp_final`)** | **0.96** | **83% (78–87%)** |
 
-Chunking alone takes the MLP from 2% to 13%, but the same inputs and outputs trained as a diffusion model reach
+The 83% pools 300 episodes (77%, 85% and 86% for the three sampling seeds). Chunking alone takes the MLP from 2% to 13%, but the same inputs and outputs trained as a diffusion model reach
 50% even with untuned defaults, so most of the gain comes from the generative objective. The 83% reproduces in
 a fresh process, gives 80% on 200 further unseen seeds, and 78% when 50 episodes run one at a time instead of in
 a batch. Because it is one training run, we retrained `dp_final` with three new seeds and repeated its protocol
 (checkpoint chosen on dev). The new models score 82.0%, 76.3% and 78.3% on test, so `dp_final` reaches
 79.8 ± 3.0% (mean ± sd) over four runs. Sampling alone moves a model a lot: one of them scores 68% with one
-sampling seed and 84% with another on the same 100 starts. Chi et al. (2023) report 0.95 (best checkpoint) for
+sampling seed and 84% with another on the same 100 starts. We take about 80% as our result. Chi et al. (2023) report 0.95 (best checkpoint) for
 their CNN policy on keypoints against our 0.96, although normalization and evaluation differ.
 
 ## 4. What mattered
 
 **Validation loss does not pick good checkpoints.** Our first notebook kept the lowest-validation-loss
 checkpoint, which Brian noticed was always near epoch 42, so longer training never changed the model. For the
-16.6M U-Net, validation loss is lowest at epoch 41 while dev success climbs from 34% at epoch 50 to 69% at
-epoch 200 (Figure 1, left). For the 284K U-Net, the best-validation checkpoint gets 23% on held-out seeds and the
+`dp` run (500 epochs, Ta = 8), validation loss is lowest at epoch 41 while dev success climbs from 34% at
+epoch 50 to 69% at epoch 200 and then declines (Figure 1, left). For the 284K U-Net, the best-validation checkpoint gets 23% on held-out seeds and the
 final weights 56%, despite 25% higher loss. We think the main reason is that the policy runs in closed loop.
 Each action changes the next state, so small errors lead to states the demonstrations never visit, where errors
 compound (covariate shift; Ross et al., 2011). Validation loss is measured only on human states. It also
 averages over all noise levels and frames, while success depends on a few alignment steps near the goal. We
-now choose checkpoints by dev success.
+now choose checkpoints by dev success. For `dp_final` it was flat at 78–83% between epochs 100 and 225, so
+training well past the loss minimum matters more than the exact epoch. Stopping near epoch 175 instead of 500
+and Ta = 4 instead of 8 are the two changes that take `dp` (50%) to `dp_final` (83%).
 
-![Left: validation loss (grey) and dev success (blue) of the 16.6M U-Net over 500 epochs; the dotted line is the validation-loss minimum. Right: held-out success of three 284K U-Net checkpoints against their validation loss. Lower loss does not mean higher success.](figures/val_loss_vs_success.png){width=88%}
+![Left: validation loss (grey) and dev success (blue) of the 16.6M U-Net over 500 epochs; the dotted line is the validation-loss minimum. Right: held-out success of three 284K U-Net checkpoints against their validation loss. Lower loss does not mean higher success.](figures/val_loss_vs_success.png){width=80%}
 
-**How many actions to execute before replanning.** For the 16.6M model success follows an inverted U in Ta:
+**How many actions to execute before replanning.** On the final weights of `dp`, success follows an inverted U in Ta (Figure 2):
 49% at Ta = 1, 57.5% at 2, 61% at 4, then 51% at 8 and 47% at 15 (dev seeds). Long commitments still bring the
 block close (mean max reward peaks later, at Ta = 8) but miss the final alignment, which needs frequent small
-corrections. Replanning every step lets consecutive plans pick different modes, so the pusher jitters. The
-right Ta depends on the model: the chunked MLP peaks at 8, and the 284K U-Net does best at Ta = 1 (70%).
+corrections. Replanning every step may let consecutive plans pick different modes and make the pusher jitter, but we
+did not measure this. The right Ta depends on the model: the chunked MLP peaks at 8, and the 284K U-Net does
+best at Ta = 1 (70%), perhaps because its samples are more consistent from step to step.
 
-![Dev success against the number of actions executed before replanning (Ta) for the 16.6M U-Net, the chunked MLP and the 284K U-Net.](figures/action_horizon.png){width=62%}
+![Dev success against the number of actions executed before replanning (Ta) for the 16.6M U-Net, the chunked MLP and the 284K U-Net.](figures/action_horizon.png){width=52%}
 
 **Other tuning results** (notebook sections 4–7). Anything from 4 to 32 DDIM steps gives similar success, and
 EMA made no measurable difference. Giving the single-step MLP 2 or 4 past observations cut validation MSE by
 more than 4x but did not help in the simulator (mean max reward 0.48, 0.37, 0.49 for 1, 2, 4 frames, 3 seeds
 each), which again shows that offline loss does not predict closed-loop success. Oversampling the last 25% of
 each demonstration helped the 284K U-Net in every comparison (28% → 42% at 80 epochs), but within single-run
-noise. A 60x larger U-Net trained by Brian matched the 284K U-Net (58% on 50 fresh seeds), so `dp_final`'s
-training recipe and Ta = 4 seem to matter more than capacity.
+noise. Brian trained a 16.7M U-Net, about `dp_final`'s size, with the 284K implementation's recipe, and it matched
+the 284K U-Net (58% on 50 fresh seeds, ±13 points), so `dp_final`'s recipe and Ta = 4 seem to matter more
+than capacity.
 
 **Architecture ablations with three training seeds.** Following the feedback on our draft, we retrained each
-ablation of `dp_250` (the main U-Net trained for 250 epochs) with 3 training seeds, which change the
+ablation of `dp_250` with 3 training seeds. `dp_250` is `dp_final`'s architecture and settings, trained on
+90% of the demonstrations and evaluated at its final epoch, which is why it scores below `dp_final` (whose own
+final epoch scored 72.5% on dev). The training seeds change the
 initialization, batch order and validation split. All models see the same 200 dev starts, so we compare them
-start by start and count the starts that only one model solves (paired 95% interval, exact McNemar test).
+start by start and count, out of 600 pairs (3 seeds × 200 starts), the starts that only one model solves
+(paired 95% interval, exact McNemar test; Figure 3).
 
 | Change from `dp_250` | Params | 3 seeds, mean ± sd | Only ref. / only this | Ref. − this, pts (95% CI) | p |
 | --------------------- | -----: | --------------: | ---------: | ---------------------: | -----: |
@@ -106,18 +116,18 @@ start by start and count the starts that only one model solves (paired 95% inter
 | smaller U-Net (64/128/256 ch.) | 4.5M | 69.0 ± 4.6% | 119 / 123 | −0.7 (−5.7, 4.4) | 0.85 |
 | absolute actions | 16.6M | 63.5 ± 2.2% | 140 / 111 | +4.8 (−0.3, 10.0) | 0.08 |
 
-Relative actions probably help a little (lower for two of three seeds), and a 3.6x smaller U-Net loses nothing.
+Relative actions probably help a little (absolute actions score lower for two of three seeds), and a 3.6x smaller U-Net loses nothing.
 Training seed matters as much as these choices: the 1-frame model ranges from 54.5% to 69.5%, and one of its
 seeds alone is 17.5 points worse than the reference (p < 0.001) while the other two are slightly better, so a
 single run would have produced a false "significant" result. Pairing helped less than expected, because a
 model evaluated twice with different sampling seeds already disagrees with itself on 35–38% of starts.
 
-![(a) Success over 3 training seeds: bars are means, dots are seeds, error bars one sd. (b) Reference minus each ablation over 600 paired starts, with 95% intervals; the orange row compares each reference model with itself under another sampling seed.](figures/multiseed.png){width=80%}
+![(a) Success over 3 training seeds: bars are means, dots are seeds, error bars one sd. (b) Reference minus each ablation over 600 paired starts, with 95% intervals; the orange row compares each reference model with itself under another sampling seed.](figures/multiseed.png){width=76%}
 
 ## 5. How the policy fails
 
 We bucket each episode by its best coverage: success (> 95%), near miss (85–95%), partial (50–85%) or far
-(< 50%). Peak coverage of a failed episode is 0.95 × its max reward, so no re-running is needed.
+(< 50%). Peak coverage of a failed episode is 0.95 × its max reward, so the table needs no re-running.
 
 | Policy (test seeds) | Success | Near miss | Partial | Far |
 | ------------------------ | ------: | ------: | ------: | ------: |
@@ -126,19 +136,19 @@ We bucket each episode by its best coverage: success (> 95%), near miss (85–95
 | Diffusion, tuned | 83% | 12% | 1% | 4% |
 
 The MLP often never gets the block close, while diffusion almost always does, and tuning mainly turned near
-misses into successes. In per-step coverage traces of `dp_final`'s 52 failed test episodes, a typical near miss
-reaches 85–94% by step 100–150 and then makes small corrections in that band until the episode ends. Only 8 of
+misses into successes. We then re-ran `dp_final` on the test seeds with per-step coverage recorded (Figure 4). Of its 52 failed
+episodes (out of 300), a typical near miss reaches 85–94% by step 100–150 and then makes small corrections in that band until the episode ends. Only 8 of
 the 52 are still improving in their last 30 steps, so they are stuck rather than slow.
 
-![Goal coverage over time for the 52 failed test episodes of `dp_final`, by failure type; the dashed line is the 95% success threshold.](figures/dp_final_failure_traces.png){width=62%}
+![Goal coverage over time for the 52 failed test episodes of `dp_final`, by failure type; the dashed line is the 95% success threshold.](figures/dp_final_failure_traces.png){width=52%}
 
 James tested whether planning more finely near the goal helps. `PrecisionPolicy` switches to Ta = 1 once
-coverage, computed from the observed keypoints, passes 80% (chosen among 9 settings on dev). On the original
-`dp_final`, over 1,000 held-out episodes on a Colab GPU, it gained 3.3 points (95% CI 0.1 to 6.5, McNemar
+coverage, computed from the observed keypoints, passes 80% (the best of 9 settings on dev, which flatters it). On the original
+`dp_final`, over 1,000 held-out episodes on a Colab GPU, it raised success from 78.8% to 82.1% (+3.3 points, 95% CI 0.1 to 6.5, McNemar
 p = 0.045) and cut near misses from 165 to 135. On our three retrained models (900 paired test episodes),
-the gain shrank to +0.8 points (−2.7 to 4.1, p = 0.71), and 100-step DDPM with Ta unchanged lost 3.3 points
-(p = 0.08). The gain does not carry over to other training runs, so the near misses seem to need a better
-model rather than more careful sampling from the same one.
+the gain shrank to +0.8 points (−2.7 to 4.1, p = 0.71) and near misses barely moved (167 → 158), and 100-step DDPM with Ta unchanged lost 3.3 points
+(p = 0.08). The gain did not replicate, so it is at most small, and more careful sampling from the same model does
+not seem to fix the near misses.
 
 ## 6. Limitations
 
