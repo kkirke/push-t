@@ -6,10 +6,11 @@ and evaluate it in the [`gym-pusht`](https://github.com/huggingface/gym-pusht) s
 regression baselines.
 
 **Result:** the tuned diffusion policy reaches **0.96 mean max reward and 83% success** on 100 held-out
-test episodes (80% on 200 further unseen seeds), vs. 13% for the best MSE baseline. See
+test episodes (80% on 200 further unseen seeds; 79.8 ± 3.0% over four training runs), vs. 13% for the best
+MSE baseline. See
 [`results/README.md`](results/README.md) for all numbers and where each one comes from.
 
-Report draft: [`report/report.md`](report/report.md). Its tables and figures come from
+Report (5 pages): [`report/report.pdf`](report/report.pdf), source [`report/report.md`](report/report.md). Its tables and figures come from
 [`notebooks/results.ipynb`](notebooks/results.ipynb), which only reads `results/` and runs in seconds.
 
 ## Setup
@@ -79,13 +80,20 @@ src/pusht_dp/
   diffusion.py   cosine noise schedule, epsilon-prediction loss, DDPM and DDIM samplers
   policy.py      Config, training loop (AdamW, cosine LR, EMA), checkpoints, ChunkPolicy (receding horizon)
   evaluate.py    batched simulator evaluation (all seeds in lockstep), metrics, videos
+  failures.py    failure buckets and per-step coverage traces
+  precision.py   PrecisionPolicy: switch to finer replanning near the goal
+  stats.py       paired comparisons (discordant counts, interval, exact McNemar), mean ± sd over seeds
   plotting.py    shared figure style (colors per model)
 scripts/
   train.py            train a preset
   run_experiments.py  every simulator experiment -> results/
+  multiseed.sh        architecture ablations with 3 training seeds
+  final_seeds.py/.sh  dp_final with 3 new training seeds, checkpoint selection, precision phase
   inspect_data.py, explore_env.py   data / simulator exploration
 toy/             2D two-cluster DDPM vs. MSE (motivating example)
 notebooks/
+  results.ipynb                every table and figure in the report (reads results/ only)
+  colab_precision.ipynb        precision-phase runs on Colab
   PushT_Compact_Group.ipynb    earlier iteration (Colab), kept for reference
 results/         evaluation CSVs and training histories (committed; see results/README.md)
 tests/

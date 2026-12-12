@@ -44,7 +44,7 @@ inputs and outputs (2 observations in, 16 relative actions out, 8 executed), whi
 chunking from that of the diffusion objective. The diffusion policy is a 16.6M-parameter 1D U-Net (channels
 128/256/512) with K = 100 noise levels and 16-step DDIM. It sees 2 observations, predicts 16 actions relative
 to the pusher and executes Ta of them. It is trained with AdamW (lr 1e-4, cosine decay) and evaluated with EMA
-weights. `dp` uses the paper's defaults (Ta = 8, 500 epochs); `dp_final` uses Ta = 4 and 250 epochs, with the
+weights. `dp` uses the paper's defaults (Ta = 8, 500 epochs); `dp_final` uses Ta = 4, 250 epochs and all demonstrations, with the
 checkpoint (saved every 25 epochs) chosen by dev success. A second, independent implementation with a 284K U-Net
 and a different recipe (3 observations, z-score inputs, Adam at a fixed lr 1e-3, 100-step DDIM; 58% on its
 own held-out seeds, mean of 3 runs) lets us check which findings hold across very different models.
@@ -83,7 +83,7 @@ states the demonstrations never visit, where errors compound (covariate shift; R
 validation loss is measured only on human states. It also averages over all noise levels and frames, while success depends on a few alignment steps near the goal. We
 now choose checkpoints by dev success. For `dp_final` it was flat at 78–83% between epochs 100 and 225, so
 training well past the loss minimum matters more than the exact epoch. Stopping near epoch 175 instead of 500
-and Ta = 4 instead of 8 are the two changes that take `dp` (50%) to `dp_final` (83%).
+and Ta = 4 instead of 8, plus the 10% of demonstrations `dp` held out, take `dp` (50%) to `dp_final` (83%).
 
 ![(a) Validation loss (grey) and dev success (blue) of the 16.6M U-Net (`dp`) over 500 epochs; the dotted line marks the validation-loss minimum. (b) Held-out success (95% CI) of three 284K U-Net checkpoints against their validation loss. In both, lower loss does not mean higher success.](figures/val_loss_vs_success.png){width=80%}
 
@@ -132,7 +132,7 @@ across seeds as much as the reference (sd 4.6 against 3.8 points).
 ## 5. How the policy fails
 
 We bucket each episode by its best coverage: success (> 95%), near miss (85–95%), partial (50–85%) or far
-(< 50%). Peak coverage of a failed episode is 0.95 × its max reward, so the table needs no re-running.
+(< 50%). Peak coverage of a failed episode is 0.95 × its max reward, so the buckets come from the saved evaluations.
 
 | Policy (test seeds) | Success | Near miss | Partial | Far |
 | ------------------------ | ------: | ------: | ------: | ------: |
